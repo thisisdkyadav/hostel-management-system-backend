@@ -117,7 +117,7 @@ export const loadBillingPeriodAccounts = async (semester, { withNames = true } =
 
   const userIds = students.map((student) => student.studentUserId);
   const users = withNames && userIds.length
-    ? await userQueries.findUsers({ _id: { $in: userIds } }, { select: 'name email', lean: true })
+    ? await userQueries.findUsers({ _id: { $in: userIds } }, { select: 'name email profileImage', lean: true })
     : [];
   const userById = new Map(users.map((user) => [idOf(user), user]));
 
@@ -129,6 +129,7 @@ export const loadBillingPeriodAccounts = async (semester, { withNames = true } =
       rollNumber: student.rollNumber,
       name: user?.name || '',
       email: user?.email || '',
+      profileImage: user?.profileImage || '',
       accountId: student.account ? idOf(student.account) : null,
       adjustmentCount: Array.isArray(student.account?.adjustments) ? student.account.adjustments.length : 0,
       instituteAmount: student.instituteAmount,
