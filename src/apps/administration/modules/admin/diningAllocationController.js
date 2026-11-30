@@ -14,15 +14,15 @@ export const getPeriodAllocations = asyncHandler(async (req, res) => {
 })
 
 export const assignStudentAllocation = asyncHandler(async (req, res) => {
-  sendResult(res, await diningAllocationService.assignStudent(req.params.id, req.body))
+  sendResult(res, await diningAllocationService.assignStudent(req.params.id, req.body, req.user?._id))
 })
 
 export const bulkAssignAllocations = asyncHandler(async (req, res) => {
-  sendResult(res, await diningAllocationService.bulkAssign(req.params.id, req.body))
+  sendResult(res, await diningAllocationService.bulkAssign(req.params.id, req.body, req.user?._id))
 })
 
 export const removeStudentAllocation = asyncHandler(async (req, res) => {
-  sendResult(res, await diningAllocationService.removeStudent(req.params.id, req.params.studentUserId))
+  sendResult(res, await diningAllocationService.removeStudent(req.params.id, req.params.studentUserId, { lastDay: req.query?.lastDay, actorId: req.user?._id }))
 })
 
 export const reconcileAllocations = asyncHandler(async (req, res) => {

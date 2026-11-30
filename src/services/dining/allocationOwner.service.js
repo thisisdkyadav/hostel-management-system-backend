@@ -28,6 +28,7 @@
 
 import mongoose from "mongoose"
 import { DiningAllocation, DiningPeriod } from "../../models/index.js"
+import { addDaysKey, studentRange } from "./allocationDays.js"
 
 const toObjectId = (value) =>
   value instanceof mongoose.Types.ObjectId ? value : new mongoose.Types.ObjectId(String(value))
@@ -163,7 +164,42 @@ const releaseSeat = async ({ periodId, catererId, session }) => {
   )
 }
 
-const assignStudentOnce = async ({ periodId, studentUserId, studentProfileId, rollNumber, catererId, force, allowMove = true, unregistered = false, afterWrite = null }) => {
+/**
+ * Move an existing allocation to `catererId` from `effectiveDay` on. When the
+ * day falls inside the student's stay (after the current caterer's first day),
+ * the current caterer's days are closed into catererHistory so bills keep
+ * them; otherwise the caterer is simply replaced (nothing served yet).
+ * Returns null or an error reason.
+ */
+const applyMove = async (existing, catererId, { effectiveDay, changedBy, session }) => {
+  if (effectiveDay) {
+    const period = await DiningPeriod.findById(existing.periodId)
+      .select("startDate endDate catererCapacities studentDateRanges")
+      .session(session)
+      .lean()
+    // The stop day (if any) is ignored here: a move resumes a stopped student.
+    const range = period ? studentRange(period, { rollNumber: existing.rollNumber }) : null
+    const currentFrom = existing.catererSince || range?.fromKey
+    if (range && effectiveDay > range.toKey) return "after-stay"
+    if (range && currentFrom && effectiveDay > currentFrom) {
+      const dayBefore = addDaysKey(effectiveDay, -1)
+      existing.catererHistory.push({
+        catererId: existing.catererId,
+        startDay: existing.catererSince || null,
+        // A stopped student was not served between the stop and the move.
+        endDay: existing.endDay && existing.endDay < dayBefore ? existing.endDay : dayBefore,
+        changedAt: new Date(),
+        changedBy: changedBy ? toObjectId(changedBy) : null,
+      })
+      existing.catererSince = effectiveDay
+    }
+  }
+  existing.catererId = toObjectId(catererId)
+  existing.selectedAt = new Date()
+  return null
+}
+
+const assignStudentOnce = async ({ periodId, studentUserId, studentProfileId, rollNumber, catererId, force, allowMove = true, unregistered = false, afterWrite = null, effectiveDay = null, changedBy = null }) => {
   const session = await mongoose.startSession()
   let result = null
   try {
@@ -172,6 +208,15 @@ const assignStudentOnce = async ({ periodId, studentUserId, studentProfileId, ro
       const existing = await DiningAllocation.findOne({ periodId, studentUserId }).session(session)
 
       if (existing && String(existing.catererId) === String(catererId)) {
+        // Re-assigning a stopped student to the same caterer resumes them.
+        if (existing.endDay && allowMove) {
+          existing.endDay = null
+          existing.endedAt = null
+          existing.endedBy = null
+          const saved = await existing.save({ session })
+          result = { ok: true, status: "resumed", allocation: saved.toObject() }
+          return
+        }
         result = { ok: true, status: "unchanged", allocation: existing.toObject() }
         return
       }
@@ -183,6 +228,16 @@ const assignStudentOnce = async ({ periodId, studentUserId, studentProfileId, ro
         return
       }
 
+      // A move is validated (and prepared in memory) before the seat is taken.
+      const previousCatererId = existing ? existing.catererId : null
+      if (existing) {
+        const moveError = await applyMove(existing, catererId, { effectiveDay, changedBy, session })
+        if (moveError) {
+          result = { ok: false, reason: moveError }
+          return
+        }
+      }
+
       const reserve = await reserveSeat({ periodId, catererId, force, session })
       if (!reserve.ok) {
         result = { ok: false, reason: reserve.reason, allocatedCount: reserve.allocatedCount, maxStudentCount: reserve.maxStudentCount }
@@ -190,9 +245,9 @@ const assignStudentOnce = async ({ periodId, studentUserId, studentProfileId, ro
       }
 
       if (existing) {
-        const previousCatererId = existing.catererId
-        existing.catererId = toObjectId(catererId)
-        existing.selectedAt = new Date()
+        existing.endDay = null
+        existing.endedAt = null
+        existing.endedBy = null
         const saved = await existing.save({ session })
         await releaseSeat({ periodId, catererId: previousCatererId, session })
         if (afterWrite) await afterWrite({ session })
@@ -258,6 +313,21 @@ return {
     if (allocation) return { ok: true, allocation }
     const exists = await DiningAllocation.exists({ periodId, studentUserId })
     return { ok: false, reason: exists ? "not-unregistered" : "not-found" }
+  },
+
+  /**
+   * Stop a student's allocation mid-period: `lastDay` ("YYYY-MM-DD") is the
+   * last day they are charged and served. The row (and its seat) stays, so
+   * the days they stayed keep billing. Returns { ok:true, allocation } or
+   * { ok:false, reason:'not-found' }.
+   */
+  async stopStudent({ periodId, studentUserId, lastDay, endedBy }) {
+    const allocation = await DiningAllocation.findOneAndUpdate(
+      { periodId, studentUserId },
+      { $set: { endDay: lastDay, endedAt: new Date(), endedBy: endedBy ? toObjectId(endedBy) : null } },
+      { returnDocument: "after" }
+    ).lean()
+    return allocation ? { ok: true, allocation } : { ok: false, reason: "not-found" }
   },
 
   /**

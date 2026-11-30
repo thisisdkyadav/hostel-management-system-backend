@@ -211,7 +211,15 @@ describe("workflow: dining period -> caterer -> allocation -> verification -> re
 
     // dining period covering today with an always-open meal slot
     const day = (o) => new Date(Date.now() + o * 86400000)
+    // every dining period belongs to a semester
+    const semester = await adminApi.post("/api/v1/admin/dining-billing-periods").send({
+      name: `WF Semester ${Date.now().toString(36)}`,
+      startDate: day(-30),
+      endDate: day(30),
+    })
+    expect(semester.status).toBe(201)
     const period = await adminApi.post("/api/v1/admin/dining-periods").send({
+      billingPeriodId: semester.body.data.id,
       startDate: day(-1),
       endDate: day(1),
       catererIds: [String(catererId)],

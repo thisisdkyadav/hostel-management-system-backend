@@ -213,7 +213,9 @@ describe("dining tags — allocation (period) tags", () => {
   beforeAll(async () => {
     await archiveLiveDiningPeriods()
     caterer = await createCaterer({ name: "Tag Mess" })
+    const semester = await adminApi.post("/api/v1/admin/dining-billing-periods").send({ name: "Tag Semester", startDate: utcDay(-400), endDate: utcDay(400) })
     const payload = {
+      billingPeriodId: semester.body.data.id, requireFunds: false,
       startDate: utcDay(2), endDate: utcDay(12), registrationEnabled: false, dailyRate: 100,
       eligibilityMode: "all-active", mealSlots: [{ name: "Dinner", startTime: "19:00", endTime: "22:00" }],
       catererIds: [String(caterer._id)], catererCapacities: [{ catererId: String(caterer._id), maxStudentCount: 50 }],

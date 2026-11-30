@@ -9,9 +9,17 @@ import { setupTestDb, teardownTestDb } from "../../helpers/db.js"
 import { as } from "../../helpers/http.js"
 import { seed } from "../../helpers/seed.js"
 import { catererFixture, periodFixture, studentFixture, removeAllocationFixture, shift, keyFor } from "../../helpers/seed/dining-caterer.js"
-import { DiningAllocation, DiningRebate } from "../../../src/models/index.js"
+import { DiningAllocation, DiningRebate, DiningBillingPeriod, DiningPeriod } from "../../../src/models/index.js"
 import { loadBillingPeriodAccounts } from "../../../src/apps/administration/modules/admin/dining-billing.service.js"
 import { getBillingCycle, getBillingCycles } from "../../../src/apps/administration/modules/admin/dining-billing-cycles.service.js"
+
+// A semester holding these periods (periods point at it), for billing reads.
+const semesterOf = async (...periods) => {
+  const semester = await DiningBillingPeriod.create({ name: `Term ${new mongoose.Types.ObjectId()}`, startDate: periods[0].startDate, endDate: periods[periods.length - 1].endDate })
+  await DiningPeriod.updateMany({ _id: { $in: periods.map((period) => period._id) } }, { $set: { billingPeriodId: semester._id } })
+  return semester.toObject()
+}
+
 
 beforeAll(setupTestDb)
 afterAll(teardownTestDb)
@@ -171,13 +179,13 @@ describe("allocation roster", () => {
 describe("billing", () => {
   it("charges subtract approved rebate days inside each allocated period only", async () => {
     const { p1, p2, sam, mia, uma } = s
-    const { accounts } = await loadBillingPeriodAccounts({ _id: new mongoose.Types.ObjectId(), diningPeriodIds: [p1.toObject(), p2.toObject()] })
+    const { accounts } = await loadBillingPeriodAccounts(await semesterOf(p1, p2))
     const samAccount = accounts.find((row) => row.studentUserId === String(sam.user._id))
     const byPeriod = Object.fromEntries(samAccount.perPeriod.map((row) => [row.periodId, row]))
     // P1: 10 elapsed days, 2 rebate days (the 4 days outside every period are ignored).
     expect(byPeriod[String(p1._id)]).toMatchObject({ totalDays: 10, rebateDays: 2, chargeableDays: 8, amount: 800 })
     // P2: only today has elapsed; it is a rebate day.
-    expect(byPeriod[String(p2._id)]).toMatchObject({ totalDays: 1, rebateDays: 1, chargeableDays: 0 })
+    expect(byPeriod[String(p2._id)].toDate).toMatchObject({ totalDays: 1, rebateDays: 1, chargeableDays: 0 })
     const miaAccount = accounts.find((row) => row.studentUserId === String(mia.user._id))
     expect(miaAccount.perPeriod).toMatchObject([{ periodId: String(p1._id), rebateDays: 1 }])
     // Uma is not allocated anywhere: her rebate has no account to land in.

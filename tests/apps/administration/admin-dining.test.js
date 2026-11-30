@@ -26,11 +26,20 @@ const BASE = "/api/v1/admin"
 const DAY_MS = 24 * 60 * 60 * 1000
 
 let adminApi
+// Every dining period must sit inside a semester: one wide semester holds them all.
+let semesterId
 
 beforeAll(async () => {
   await setupTestDb()
   const admin = await seed.admin()
   adminApi = await as(admin)
+  const semester = await adminApi.post(`${BASE}/dining-billing-periods`).send({
+    name: "Test Semester",
+    startDate: utcDay(-400),
+    endDate: utcDay(400),
+  })
+  expect(semester.status).toBe(201)
+  semesterId = semester.body.data.id
 })
 
 afterAll(async () => {
@@ -48,6 +57,8 @@ const manualPeriodPayload = ({ caterers, ...extra } = {}) => ({
   dailyRate: 100,
   eligibilityMode: "all-active",
   mealSlots: [{ name: "Dinner", startTime: "19:00", endTime: "22:00" }],
+  billingPeriodId: semesterId,
+  requireFunds: false, // funds gate has its own tests
   ...(caterers ? { catererIds: caterers.map((c) => String(c._id)) } : {}),
   ...(caterers
     ? { catererCapacities: caterers.map((c) => ({ catererId: String(c._id), maxStudentCount: c.max ?? 5 })) }
@@ -806,17 +817,35 @@ describe("period allocations", () => {
     expect(again.body.message).toBe("Seat counts already correct")
   })
 
-  it("DELETE allocation removes the student; repeat removal is 404", async () => {
-    const res = await adminApi.delete(
+  it("DELETE allocation stops a started stay, deletes before it starts; repeat removal is 404", async () => {
+    // The period started yesterday: removing today STOPS the stay (days so far still bill).
+    const stop = await adminApi.delete(
       `${BASE}/dining-periods/${allocPeriodId}/allocations/${student2UserId}`,
     )
+    expect(stop.status).toBe(200)
+    expect(stop.body.data).toMatchObject({ stopped: true, removed: false })
+    expect(stop.body.message).toMatch(/^Stopped ADM002: charged up to \d{4}-\d{2}-\d{2}$/)
+
+    let view = await adminApi.get(`${BASE}/dining-periods/${allocPeriodId}/allocations`)
+    expect(view.body.data.totalAssigned).toBe(6) // a stopped student keeps the row
+    let entryA = view.body.data.caterers.find((c) => c.catererId === String(catererA._id))
+    expect(entryA.students.find((row) => row.rollNumber === "ADM002").endDay).toBe(stop.body.data.lastDay)
+
+    const tooLate = await adminApi
+      .delete(`${BASE}/dining-periods/${allocPeriodId}/allocations/${student2UserId}`)
+      .query({ lastDay: dayKey(utcDay(399)) }) // on or after the final day
+    expect(tooLate.status).toBe(400)
+
+    // A last day before the first day means nothing to bill: the row is deleted.
+    const res = await adminApi
+      .delete(`${BASE}/dining-periods/${allocPeriodId}/allocations/${student2UserId}`)
+      .query({ lastDay: dayKey(utcDay(-2)) })
     expect(res.status).toBe(200)
-    expect(res.body.success).toBe(true)
     expect(res.body.message).toBe("Student removed from the period")
 
-    const view = await adminApi.get(`${BASE}/dining-periods/${allocPeriodId}/allocations`)
+    view = await adminApi.get(`${BASE}/dining-periods/${allocPeriodId}/allocations`)
     expect(view.body.data.totalAssigned).toBe(5) // 6 rows minus ADM002
-    const entryA = view.body.data.caterers.find((c) => c.catererId === String(catererA._id))
+    entryA = view.body.data.caterers.find((c) => c.catererId === String(catererA._id))
     expect(entryA.students.find((row) => row.rollNumber === "ADM002")).toBeUndefined()
 
     const again = await adminApi.delete(
@@ -964,90 +993,111 @@ describe("dining rebate review", () => {
 // ---------------------------------------------------------------------------
 
 describe("dining billing periods", () => {
-  let billingPeriodId
-  let allocPeriodId
+  let billingPeriodId // the shared semester (holds the allocations period)
+  let cycleId // a second, empty semester for CRUD
 
   beforeAll(async () => {
-    // Reuse the allocations describe's period (it holds ADM001..ADM006 rows).
-    const list = await adminApi.get(`${BASE}/dining-periods`)
-    const period = list.body.find((p) => p.caterers.some((c) => c.name === "Alloc A Mess"))
-    allocPeriodId = period.id
+    billingPeriodId = semesterId
   })
 
   it("POST /dining-billing-periods validates the payload with 400", async () => {
     const noName = await adminApi.post(`${BASE}/dining-billing-periods`).send({})
     expect(noName.status).toBe(400)
-    expect(noName.body.message).toBe("Billing period name is required")
+    expect(noName.body.message).toBe("Semester name is required")
 
-    const ghostPeriod = await adminApi.post(`${BASE}/dining-billing-periods`).send({
-      name: "Ghost cycle",
-      diningPeriodIds: ["000000000000000000000009"],
-    })
-    expect(ghostPeriod.status).toBe(400)
-    expect(ghostPeriod.body.message).toBe("One or more selected dining periods do not exist")
+    const noDates = await adminApi.post(`${BASE}/dining-billing-periods`).send({ name: "No dates" })
+    expect(noDates.status).toBe(400)
+    expect(noDates.body.message).toBe("Semester start date and end date are required")
+
+    const reversed = await adminApi
+      .post(`${BASE}/dining-billing-periods`)
+      .send({ name: "Reversed", startDate: utcDay(510), endDate: utcDay(500) })
+    expect(reversed.status).toBe(400)
+    expect(reversed.body.message).toBe("Semester start date must be before or equal to its end date")
+
+    const overlap = await adminApi
+      .post(`${BASE}/dining-billing-periods`)
+      .send({ name: "Overlap", startDate: utcDay(390), endDate: utcDay(450) })
+    expect(overlap.status).toBe(400)
+    expect(overlap.body.message).toMatch(/^Semester dates overlap "Test Semester"/)
   })
 
-  it("POST /dining-billing-periods creates a period referencing dining periods", async () => {
+  it("POST /dining-billing-periods creates a semester with dates", async () => {
     const res = await adminApi.post(`${BASE}/dining-billing-periods`).send({
       name: "Admin Dining Cycle",
       note: "integration test cycle",
-      diningPeriodIds: [String(allocPeriodId)],
+      startDate: utcDay(500),
+      endDate: utcDay(560),
     })
     expect(res.status).toBe(201)
     expect(res.body.success).toBe(true)
-    expect(res.body.message).toBe("Billing period created successfully")
+    expect(res.body.message).toBe("Semester created successfully")
 
     const data = res.body.data
     expect(data.id).toBeTruthy()
     expect(data.name).toBe("Admin Dining Cycle")
     expect(data.note).toBe("integration test cycle")
-    expect(data.diningPeriodIds).toEqual([String(allocPeriodId)])
+    expect(dayKey(data.startDate)).toBe(dayKey(utcDay(500)))
+    expect(data.diningPeriodIds).toEqual([])
     expect(data.isArchived).toBe(false)
-    // The contained dining period is serialized with its money fields.
-    expect(data.diningPeriods[0].id).toBe(String(allocPeriodId))
-    expect(typeof data.diningPeriods[0].dailyRate).toBe("number")
-    billingPeriodId = data.id
+    cycleId = data.id
   })
 
-  it("GET /dining-billing-periods lists it with a computed summary", async () => {
+  it("GET /dining-billing-periods lists semesters with their periods and a summary", async () => {
     // NOTE: raw array body, no envelope.
     const res = await adminApi.get(`${BASE}/dining-billing-periods`)
     expect(res.status).toBe(200)
     expect(Array.isArray(res.body)).toBe(true)
 
+    const list = await adminApi.get(`${BASE}/dining-periods`)
+    const period = list.body.find((p) => p.caterers.some((c) => c.name === "Alloc A Mess"))
+    expect(period.semester.id).toBe(String(billingPeriodId))
+
     const row = res.body.find((p) => String(p.id) === String(billingPeriodId))
     expect(row).toBeTruthy()
+    expect(row.diningPeriodIds).toContain(String(period.id))
     expect(row.summary.studentCount).toBeGreaterThanOrEqual(5) // allocation-union students
     expect(typeof row.summary.totalAllocated).toBe("number")
   })
 
-  it("PUT /dining-billing-periods/:id renames the period; change persists", async () => {
-    const res = await adminApi.put(`${BASE}/dining-billing-periods/${billingPeriodId}`).send({
+  it("PUT /dining-billing-periods/:id renames the semester; change persists", async () => {
+    const res = await adminApi.put(`${BASE}/dining-billing-periods/${cycleId}`).send({
       name: "Admin Dining Cycle Renamed",
       note: "updated note",
-      diningPeriodIds: [String(allocPeriodId)],
+      startDate: utcDay(500),
+      endDate: utcDay(570),
     })
     expect(res.status).toBe(200)
     expect(res.body.success).toBe(true)
-    expect(res.body.message).toBe("Billing period updated successfully")
+    expect(res.body.message).toBe("Semester updated successfully")
     expect(res.body.data.name).toBe("Admin Dining Cycle Renamed")
     expect(res.body.data.note).toBe("updated note")
 
     const list = await adminApi.get(`${BASE}/dining-billing-periods`)
-    const row = list.body.find((p) => String(p.id) === String(billingPeriodId))
+    const row = list.body.find((p) => String(p.id) === String(cycleId))
     expect(row.name).toBe("Admin Dining Cycle Renamed")
+  })
+
+  it("PUT refuses dates that would leave a dining period outside the semester", async () => {
+    const res = await adminApi.put(`${BASE}/dining-billing-periods/${billingPeriodId}`).send({
+      name: "Test Semester",
+      startDate: utcDay(300),
+      endDate: utcDay(400),
+    })
+    expect(res.status).toBe(400)
+    expect(res.body.message).toMatch(/would fall outside these dates$/)
   })
 
   it("PUT returns 400/404 for invalid and unknown ids", async () => {
     const bad = await adminApi.put(`${BASE}/dining-billing-periods/not-an-id`).send({ name: "X" })
     expect(bad.status).toBe(400)
-    expect(bad.body.message).toBe("Invalid billing period")
+    expect(bad.body.message).toBe("Invalid semester")
 
     const missing = await adminApi
       .put(`${BASE}/dining-billing-periods/00000000000000000000000a`)
       .send({ name: "Ghost" })
     expect(missing.status).toBe(404)
-    expect(missing.body.message).toBe("Billing period not found")
+    expect(missing.body.message).toBe("Semester not found")
   })
 
   it("GET /:id/accounts lists every participating student with derived charges", async () => {
@@ -1077,7 +1127,7 @@ describe("dining billing periods", () => {
     const missing = await adminApi
       .get(`${BASE}/dining-billing-periods/00000000000000000000000b/accounts`)
     expect(missing.status).toBe(404)
-    expect(missing.body.message).toBe("Billing period not found")
+    expect(missing.body.message).toBe("Semester not found")
   })
 
   it("POST /:id/accounts/bulk validates mode and entries with 400", async () => {
@@ -1097,7 +1147,7 @@ describe("dining billing periods", () => {
       .post(`${BASE}/dining-billing-periods/00000000000000000000000c/accounts/bulk`)
       .send({ mode: "add", entries: [{ rollNumber: "ADM001", amount: 1 }] })
     expect(missing.status).toBe(404)
-    expect(missing.body.message).toBe("Billing period not found")
+    expect(missing.body.message).toBe("Semester not found")
   })
 
   it("POST /:id/accounts/bulk add/deduct/set updates accounts atomically", async () => {
@@ -1160,7 +1210,7 @@ describe("dining billing periods", () => {
       .put(`${BASE}/dining-billing-periods/${billingPeriodId}/archive`)
       .send({ status: true })
     expect(archive.status).toBe(200)
-    expect(archive.body.message).toBe("Billing period archived successfully")
+    expect(archive.body.message).toBe("Semester archived successfully")
     expect(archive.body.data.isArchived).toBe(true)
 
     const defaultList = await adminApi.get(`${BASE}/dining-billing-periods`)
@@ -1175,13 +1225,13 @@ describe("dining billing periods", () => {
       .post(`${BASE}/dining-billing-periods/${billingPeriodId}/accounts/bulk`)
       .send({ mode: "add", entries: [{ rollNumber: "ADM001", amount: 100 }] })
     expect(blocked.status).toBe(400)
-    expect(blocked.body.message).toBe("Cannot modify funds for an archived billing period")
+    expect(blocked.body.message).toBe("Cannot modify funds for an archived semester")
 
     const unarchive = await adminApi
       .put(`${BASE}/dining-billing-periods/${billingPeriodId}/archive`)
       .send({ status: false })
     expect(unarchive.status).toBe(200)
-    expect(unarchive.body.message).toBe("Billing period unarchived successfully")
+    expect(unarchive.body.message).toBe("Semester unarchived successfully")
   })
 
   it("PUT archive returns 404 for an unknown billing period", async () => {
@@ -1189,7 +1239,7 @@ describe("dining billing periods", () => {
       .put(`${BASE}/dining-billing-periods/00000000000000000000000d/archive`)
       .send({ status: true })
     expect(res.status).toBe(404)
-    expect(res.body.message).toBe("Billing period not found")
+    expect(res.body.message).toBe("Semester not found")
   })
 })
 
@@ -1586,12 +1636,8 @@ describe("billing accounts bulk with mixed valid/invalid rows", () => {
     expect(period.status).toBe(201)
     const diningPeriodId = period.body.data.id
 
-    const created = await adminApi.post(`${BASE}/dining-billing-periods`).send({
-      name: `Mixed Rows Cycle ${Date.now()}`,
-      diningPeriodIds: [String(diningPeriodId)],
-    })
-    expect(created.status).toBe(201)
-    billingPeriodId = created.body.data.id
+    expect(period.body.data.semester.id).toBe(String(semesterId))
+    billingPeriodId = semesterId
   })
 
   const bulk = (mode, entries) =>
@@ -1706,5 +1752,151 @@ describe("rebate review — non-CWO admin subrole", () => {
     // visible through the standard admin list endpoint
     const list = await adminApi.get(`${BASE}/dining-rebates`).query({ status: "approved" })
     expect(list.body.data.rebates.some((r) => String(r.id) === rebateId)).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Semesters: two funds, the funds gate, partial stays, caterer days, moves.
+// ---------------------------------------------------------------------------
+
+describe("semester funds gate, partial stays and mid-period moves", () => {
+  let periodId
+  let catA
+  let catB
+  const users = {}
+
+  beforeAll(async () => {
+    await archiveLiveDiningPeriods()
+    for (const roll of ["FUND01", "FUND02", "FUND03"]) {
+      const student = await seed.student()
+      await createStudentProfile({ userId: student._id, rollNumber: roll })
+      users[roll] = String(student._id)
+    }
+    catA = await createCaterer({ name: "Funds A Mess" })
+    catB = await createCaterer({ name: "Funds B Mess" })
+  })
+
+  const bulkFunds = (fund, entries, mode = "add") =>
+    adminApi.post(`${BASE}/dining-billing-periods/${semesterId}/accounts/bulk`).send({ fund, mode, entries })
+  const assign = (rollNumber, caterer, extra = {}) =>
+    adminApi.post(`${BASE}/dining-periods/${periodId}/allocations`).send({ rollNumber, catererId: String(caterer._id), ...extra })
+
+  it("blocks a period without a semester, or outside its dates", async () => {
+    const none = await adminApi.post(`${BASE}/dining-periods`).send(
+      manualPeriodPayload({ caterers: [catA], billingPeriodId: undefined }),
+    )
+    expect(none.status).toBe(400)
+    expect(none.body.message).toBe("Choose the semester this dining period belongs to")
+
+    const outside = await adminApi.post(`${BASE}/dining-periods`).send(
+      manualPeriodPayload({ caterers: [catA], startDate: utcDay(395), endDate: utcDay(405) }),
+    )
+    expect(outside.status).toBe(400)
+  })
+
+  it("validates student date rows and caterer dates", async () => {
+    const ghost = await adminApi.post(`${BASE}/dining-periods`).send(
+      manualPeriodPayload({ caterers: [catA], studentDateRanges: [{ rollNumber: "NOBODY99", startDay: dayKey(utcDay(2)) }] }),
+    )
+    expect(ghost.status).toBe(400)
+
+    const badCaterer = await adminApi.post(`${BASE}/dining-periods`).send(
+      manualPeriodPayload({
+        caterers: [catA],
+        catererCapacities: [{ catererId: String(catA._id), maxStudentCount: 5, startDay: dayKey(utcDay(20)) }],
+      }),
+    )
+    expect(badCaterer.status).toBe(400)
+  })
+
+  it("creates a funds-required period with partial stays and a late caterer", async () => {
+    // 12 days (yesterday + 10) at ₹100; FUND02 only from day 5; caterer B from day 3.
+    const res = await adminApi.post(`${BASE}/dining-periods`).send(
+      manualPeriodPayload({
+        caterers: [catA, catB],
+        requireFunds: undefined, // default for a new period: on
+        catererCapacities: [
+          { catererId: String(catA._id), maxStudentCount: 5 },
+          { catererId: String(catB._id), maxStudentCount: 5, startDay: dayKey(utcDay(3)) },
+        ],
+        studentDateRanges: [{ rollNumber: "fund02", startDay: dayKey(utcDay(5)), endDay: null }],
+      }),
+    )
+    expect(res.status).toBe(201)
+    const period = res.body.data
+    expect(period.requireFunds).toBe(true)
+    expect(period.semester.id).toBe(String(semesterId))
+    expect(period.studentDateRanges).toEqual([{ rollNumber: "FUND02", startDay: dayKey(utcDay(5)), endDay: null }])
+    expect(period.caterers.find((c) => c.id === String(catB._id) || c.catererId === String(catB._id))).toBeTruthy()
+    periodId = period.id
+  })
+
+  it("refuses students whose funds don't cover their days (manual and bulk)", async () => {
+    const broke = await assign("FUND01", catA)
+    expect(broke.status).toBe(400)
+    expect(broke.body.message).toMatch(/fund/i)
+
+    const bulk = await adminApi
+      .post(`${BASE}/dining-periods/${periodId}/allocations/bulk`)
+      .send({ catererId: String(catA._id), rollNumbers: ["FUND01"] })
+    expect(bulk.body.data.summary.assigned).toBe(0)
+    expect(bulk.body.data.failures[0].rollNumber).toBe("FUND01")
+  })
+
+  it("institute + HCU funds add up; history keeps the payment reference", async () => {
+    expect((await bulkFunds("institute", [{ rollNumber: "FUND01", amount: 700 }])).status).toBe(200)
+    expect((await bulkFunds("hcu", [{ rollNumber: "FUND01", amount: 400, reference: "UTR123", paidOn: dayKey(utcDay(0)) }])).status).toBe(200)
+    expect((await bulkFunds("cash", [{ rollNumber: "FUND01", amount: 1 }])).status).toBe(400)
+
+    // 1100 < 12 × 100: still short.
+    expect((await assign("FUND01", catA)).status).toBe(400)
+    // 600 covers FUND02's 6 days on caterer A.
+    expect((await bulkFunds("hcu", [{ rollNumber: "FUND02", amount: 600 }])).status).toBe(200)
+    expect((await assign("FUND02", catA)).status).toBe(200)
+
+    await bulkFunds("hcu", [{ rollNumber: "FUND01", amount: 100 }])
+    expect((await assign("FUND01", catA)).status).toBe(200)
+
+    const accounts = (await adminApi.get(`${BASE}/dining-billing-periods/${semesterId}/accounts`)).body.data.accounts
+    const one = accounts.find((a) => a.rollNumber === "FUND01")
+    expect(one).toMatchObject({ instituteAmount: 700, hcuAmount: 500, funds: 1200, projectedCharges: 1200 })
+
+    const history = await adminApi.get(`${BASE}/dining-billing-periods/${semesterId}/accounts/${users.FUND01}/history`)
+    expect(history.status).toBe(200)
+    const hcu = history.body.data.adjustments.find((entry) => entry.reference === "UTR123")
+    expect(hcu).toMatchObject({ fund: "hcu", amount: 400 })
+  })
+
+  it("a mid-period move bills each caterer for its own days", async () => {
+    // FUND01 moves to B from day 3 (B's first day): A days -1..2 (4), B days 3..10 (8).
+    const moved = await assign("FUND01", catB, { effectiveDate: dayKey(utcDay(3)) })
+    expect(moved.status).toBe(200)
+
+    const sheet = await adminApi.get(`${BASE}/dining-billing-periods/${semesterId}/sheet`)
+    expect(sheet.status).toBe(200)
+    const row = sheet.body.data.rows.find((r) => r.rollNumber === "FUND01")
+    const entry = row.periods[periodId]
+    expect(entry).toMatchObject({ days: 12, amount: 1200, movedMidPeriod: true })
+    expect(entry.byCaterer[String(catA._id)]).toMatchObject({ days: 4, amount: 400 })
+    expect(entry.byCaterer[String(catB._id)]).toMatchObject({ days: 8, amount: 800 })
+    expect(row).toMatchObject({ instituteAmount: 700, hcuAmount: 500, billTotal: 1200, balance: 0 })
+
+    const two = sheet.body.data.rows.find((r) => r.rollNumber === "FUND02").periods[periodId]
+    expect(two).toMatchObject({ days: 6, amount: 600, partial: { startDay: dayKey(utcDay(5)), endDay: null } })
+  })
+
+  it("a period with the funds check off lets anyone in", async () => {
+    await adminApi.put(`${BASE}/dining-periods/${periodId}`).send(
+      manualPeriodPayload({
+        caterers: [catA, catB],
+        requireFunds: false,
+        catererCapacities: [
+          { catererId: String(catA._id), maxStudentCount: 5 },
+          { catererId: String(catB._id), maxStudentCount: 5, startDay: dayKey(utcDay(3)) },
+        ],
+        studentDateRanges: [{ rollNumber: "FUND02", startDay: dayKey(utcDay(5)) }],
+      }),
+    )
+    expect((await assign("FUND03", catA)).status).toBe(200)
   })
 })

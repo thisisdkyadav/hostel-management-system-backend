@@ -86,6 +86,19 @@ export const allocationQueries = {
       .lean()
   },
 
+  /**
+   * Allocations with every field the charge engine needs (caterer history,
+   * stop day), across periods, optionally limited to some students.
+   */
+  async findBillingAllocations(periodIds, { studentUserIds = null } = {}) {
+    if (!periodIds?.length) return []
+    const filter = { periodId: { $in: periodIds } }
+    if (studentUserIds) filter.studentUserId = { $in: studentUserIds }
+    return DiningAllocation.find(filter)
+      .select("periodId studentUserId studentProfileId rollNumber catererId unregistered catererSince catererHistory endDay endedAt selectedAt")
+      .lean()
+  },
+
   // ==================== Student-scoped ====================
 
   /** The periodIds a student is allocated in (optionally limited to some periods). */

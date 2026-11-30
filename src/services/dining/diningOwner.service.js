@@ -107,7 +107,7 @@ export const diningOwner = {
    * written, so startedAt from the claim is preserved.
    */
   async recordAutoAllocationResult(periodId, result = {}) {
-    const fields = ["status", "completedAt", "unallocatedBefore", "assigned", "leftOver", "byCaterer", "error"]
+    const fields = ["status", "completedAt", "unallocatedBefore", "assigned", "leftOver", "noFunds", "byCaterer", "error"]
     const $set = {}
     fields.forEach((key) => {
       if (result[key] !== undefined) $set[`autoAllocation.${key}`] = result[key]

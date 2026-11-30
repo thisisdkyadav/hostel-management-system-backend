@@ -52,6 +52,7 @@ const DiningPeriodSchema = new mongoose.Schema(
           unallocatedBefore: { type: Number, default: 0 },
           assigned: { type: Number, default: 0 },
           leftOver: { type: Number, default: 0 },
+          noFunds: { type: Number, default: 0 },
           byCaterer: {
             type: [
               new mongoose.Schema(
@@ -93,6 +94,11 @@ const DiningPeriodSchema = new mongoose.Schema(
             default: 0,
             min: 0,
           },
+          // Optional service window inside the period ("YYYY-MM-DD"); null =
+          // the period's own first / last day. Students on this caterer are
+          // only charged (and served) on days the caterer serves.
+          startDay: { type: String, default: null },
+          endDay: { type: String, default: null },
         },
       ],
       default: [],
@@ -183,6 +189,35 @@ const DiningPeriodSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // The semester (DiningBillingPeriod) this period belongs to. Required for
+    // new periods (enforced in the period service); the period's dates must
+    // lie fully inside the semester's.
+    billingPeriodId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "DiningBillingPeriod",
+      default: null,
+    },
+    // When on, a student can only be allocated (self-select, admin, auto) if
+    // their semester funds cover this period's full charge. New periods turn it
+    // on by default (period service); older periods predate it and stay off.
+    requireFunds: {
+      type: Boolean,
+      default: false,
+    },
+    // Students registered for only part of the period ("YYYY-MM-DD", inclusive).
+    // Missing start = period start; missing end = period end. Students not
+    // listed take part for the whole period.
+    studentDateRanges: {
+      type: [
+        {
+          _id: false,
+          rollNumber: { type: String, required: true, trim: true, uppercase: true },
+          startDay: { type: String, default: null },
+          endDay: { type: String, default: null },
+        },
+      ],
+      default: [],
+    },
     isArchived: {
       type: Boolean,
       default: false,
@@ -197,6 +232,7 @@ DiningPeriodSchema.index({ isArchived: 1, startDate: -1 })
 DiningPeriodSchema.index({ catererIds: 1 })
 DiningPeriodSchema.index({ allocationStartAt: 1, allocationEndAt: 1, isArchived: 1 })
 DiningPeriodSchema.index({ eligibilityMode: 1 })
+DiningPeriodSchema.index({ billingPeriodId: 1, startDate: 1 })
 DiningPeriodSchema.index({ notificationAt: 1, notificationSentAt: 1 })
 DiningPeriodSchema.index({ autoAllocationAt: 1, "autoAllocation.status": 1 })
 

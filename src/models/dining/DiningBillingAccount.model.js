@@ -2,11 +2,14 @@ import mongoose from "mongoose"
 
 /**
  * Dining Billing Account
- * A student's money pot for a single billing period. `allocatedAmount`
- * is admin-managed credit (mutated via CSV add/deduct/set ops, each logged
- * in `adjustments`). Daily dining charges are NOT stored here — they are
- * computed on read from the contained dining periods, the student's
- * allocations, and approved rebates. Balance = allocatedAmount - charges.
+ * A student's money for one semester, in two separate funds:
+ * - instituteAmount: the semester mess fee (institute funds);
+ * - hcuAmount: money paid directly to the Hostel Coordination Unit (pay per stay).
+ * Both are admin-managed (add/deduct/set ops, each logged in `adjustments`
+ * with its fund). Daily dining charges are NOT stored here: they are computed
+ * on read. Balance = instituteAmount + hcuAmount - charges.
+ * `allocatedAmount` is LEGACY (the single pot before the split); readers fall
+ * back to it for instituteAmount until the migration copies it over.
  */
 const DiningBillingAccountSchema = new mongoose.Schema(
   {
@@ -31,15 +34,38 @@ const DiningBillingAccountSchema = new mongoose.Schema(
     },
     allocatedAmount: {
       type: Number,
+      default: undefined,
+    },
+    instituteAmount: {
+      type: Number,
+      default: 0,
+    },
+    hcuAmount: {
+      type: Number,
       default: 0,
     },
     adjustments: {
       type: [
         {
+          fund: {
+            type: String,
+            enum: ["institute", "hcu"],
+            default: "institute",
+          },
           mode: {
             type: String,
             enum: ["add", "deduct", "set"],
             required: true,
+          },
+          // HCU payments: bank / UTR reference and the payment date (YYYY-MM-DD).
+          reference: {
+            type: String,
+            trim: true,
+            default: "",
+          },
+          paidOn: {
+            type: String,
+            default: null,
           },
           amount: {
             type: Number,

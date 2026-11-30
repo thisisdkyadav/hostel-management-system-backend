@@ -8,11 +8,14 @@ import {
   bulkUpdateBillingAccounts,
   changeBillingPeriodArchiveStatus,
   createBillingPeriod,
+  getBillingAccountHistory,
   getBillingPeriodAccounts,
   getBillingPeriods,
+  getSemesterOptions,
   updateBillingPeriod,
 } from './dining-billing.service.js';
 import { getBillingCycle, getBillingCycles } from './dining-billing-cycles.service.js';
+import { getDiningSheet } from './dining-sheet.service.js';
 
 const respond = (res, result) => {
   if (!result.success) {
@@ -53,11 +56,24 @@ export const getDiningBillingAccounts = asyncHandler(async (req, res) => {
 
 export const bulkUpdateDiningBillingAccounts = asyncHandler(async (req, res) => {
   const result = await bulkUpdateBillingAccounts(req.params.id, {
+    fund: req.body?.fund,
     mode: req.body?.mode,
     entries: req.body?.entries,
     performedBy: req.user?._id,
   });
   respond(res, result);
+});
+
+export const getDiningSemesterOptions = asyncHandler(async (req, res) => {
+  respond(res, await getSemesterOptions());
+});
+
+export const getDiningBillingAccountHistory = asyncHandler(async (req, res) => {
+  respond(res, await getBillingAccountHistory(req.params.id, req.params.studentUserId));
+});
+
+export const getDiningSheetData = asyncHandler(async (req, res) => {
+  respond(res, await getDiningSheet(req.params.id));
 });
 
 export const getDiningBillingCycles = asyncHandler(async (req, res) => {

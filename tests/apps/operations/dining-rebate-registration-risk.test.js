@@ -15,11 +15,19 @@ import { setupTestDb, teardownTestDb } from "../../helpers/db.js"
 import { as } from "../../helpers/http.js"
 import { seed } from "../../helpers/seed.js"
 import { catererFixture, periodFixture, studentFixture, shift, keyFor } from "../../helpers/seed/dining-caterer.js"
-import { DiningAllocation, DiningBillingPeriod, DiningRebate } from "../../../src/models/index.js"
+import { DiningAllocation, DiningBillingPeriod, DiningRebate, DiningPeriod } from "../../../src/models/index.js"
 import { loadBillingPeriodAccounts } from "../../../src/apps/administration/modules/admin/dining-billing.service.js"
 import { getBillingCycle, getBillingCycles } from "../../../src/apps/administration/modules/admin/dining-billing-cycles.service.js"
 import { getApprovedRebateStudentIdsForDay } from "../../../src/services/dining/dining-rebate.service.js"
 import { findStudentsWhoMissedMeals } from "../../../src/apps/operations/modules/dining-caterer/dining-missed-meals-digest.service.js"
+
+// A semester holding these periods (periods point at it), for billing reads.
+const semesterOf = async (...periods) => {
+  const semester = await DiningBillingPeriod.create({ name: `Term ${new mongoose.Types.ObjectId()}`, startDate: periods[0].startDate, endDate: periods[periods.length - 1].endDate })
+  await DiningPeriod.updateMany({ _id: { $in: periods.map((period) => period._id) } }, { $set: { billingPeriodId: semester._id } })
+  return semester.toObject()
+}
+
 
 const STUDENT = "/api/v1/students/dining"
 const ACK_MESSAGE = "Please confirm that you will register for the upcoming dining periods covered by this rebate."
@@ -180,10 +188,10 @@ describe("enforcement: unregistered allocations attribute no rebate days", () =>
     expect(roster.students.find((row) => row.rollNumber === sam.profile.rollNumber)).toMatchObject({ approvedRebateDays: 0, rebateDays: 0, unregistered: true })
 
     // Billing (admin accounts + cycles).
-    const { accounts } = await loadBillingPeriodAccounts({ _id: new mongoose.Types.ObjectId(), diningPeriodIds: [p1.toObject(), p2.toObject()] })
+    const { accounts } = await loadBillingPeriodAccounts(await semesterOf(p1, p2))
     const byPeriod = Object.fromEntries(accounts.find((row) => row.studentUserId === String(sam.user._id)).perPeriod.map((row) => [row.periodId, row]))
     expect(byPeriod[String(p1._id)]).toMatchObject({ totalDays: 10, rebateDays: 0, chargeableDays: 10 })
-    expect(byPeriod[String(p2._id)]).toMatchObject({ rebateDays: 1 })
+    expect(byPeriod[String(p2._id)].toDate).toMatchObject({ rebateDays: 1 })
     const cycle = (await getBillingCycles()).data.find((row) => row.id === String(p1._id))
     expect(cycle.rebates).toMatchObject({ approved: 0, approvedDays: 0 })
     const detail = (await getBillingCycle(String(p1._id))).data.students.find((row) => row.studentUserId === String(sam.user._id))
@@ -214,7 +222,7 @@ describe("enforcement: unregistered allocations attribute no rebate days", () =>
     const meals = ok(await samApi.get(`${STUDENT}/meals`))
     expect(meals.days.find((day) => day.date === today)).toMatchObject({ away: false, awayPending: false })
 
-    const billing = await DiningBillingPeriod.create({ name: "Risk term", diningPeriodIds: [p1._id, p2._id] })
+    const billing = await semesterOf(p1, p2)
     const bill = ok(await samApi.get(`${STUDENT}/billing`)).billingPeriods.find((row) => row.id === String(billing._id))
     expect(bill.perPeriod.every((row) => row.rebateDays === 0)).toBe(true)
 
@@ -236,7 +244,7 @@ describe("enforcement: unregistered allocations attribute no rebate days", () =>
     const samApi = await as(sam.user)
     expect(ok(await samApi.get(`${STUDENT}/meals`)).days.find((day) => day.date === today).away).toBe(true)
     const bill = ok(await samApi.get(`${STUDENT}/billing`)).billingPeriods[0]
-    expect(Object.fromEntries(bill.perPeriod.map((row) => [row.periodId, row.rebateDays]))).toEqual({ [String(p1._id)]: 2, [String(p2._id)]: 1 })
+    expect(Object.fromEntries(bill.perPeriod.map((row) => [row.periodId, row.toDate.rebateDays]))).toEqual({ [String(p1._id)]: 2, [String(p2._id)]: 1 })
     expect(ok(await (await as(await office())).get("/api/v1/dining-office/dashboard")).today.onRebate).toBe(1)
     expect(ok(await s.adminApi.get("/api/v1/dining-insights/overview")).totals.todayOnRebate).toBe(1)
 

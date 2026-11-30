@@ -48,6 +48,29 @@ const DiningAllocationSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    // The current caterer serves the student from this day ("YYYY-MM-DD");
+    // null = from the start of the student's stay in the period.
+    catererSince: { type: String, default: null },
+    // Earlier caterers of this period, when Admin moved the student mid-period.
+    // Each entry is a closed inclusive day range; bills split by these.
+    catererHistory: {
+      type: [
+        {
+          _id: false,
+          catererId: { type: mongoose.Schema.Types.ObjectId, ref: "Caterer", required: true },
+          startDay: { type: String, default: null },
+          endDay: { type: String, required: true },
+          changedAt: { type: Date, default: Date.now },
+          changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        },
+      ],
+      default: [],
+    },
+    // Set when the allocation was stopped mid-period: the student's last
+    // charged day ("YYYY-MM-DD"). Days after it are neither charged nor served.
+    endDay: { type: String, default: null },
+    endedAt: { type: Date, default: null },
+    endedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },
   {
     timestamps: true,

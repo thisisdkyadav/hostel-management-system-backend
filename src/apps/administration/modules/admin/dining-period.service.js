@@ -24,6 +24,8 @@ import { catererService } from './caterer.service.js';
 import { allocationOwner } from '../../../../services/dining/allocationOwner.service.js';
 import { tagOwner } from '../../../../services/dining/tagOwner.service.js';
 import { tagQueries } from '../../../../services/dining/tagQueries.service.js';
+import { billingQueries } from '../../../../services/dining/billingQueries.service.js';
+import { dayKeyOf, isDayKey } from '../../../../services/dining/allocationDays.js';
 
 const VALID_ELIGIBILITY_MODES = new Set(ELIGIBILITY_MODES);
 
@@ -75,10 +77,27 @@ const normalizeCatererCapacities = (values = []) => {
       catererId,
       maxStudentCount: Math.floor(maxStudentCount),
       allocatedCount: Math.floor(allocatedCount),
+      startDay: String(entry?.startDay || '').trim().slice(0, 10) || null,
+      endDay: String(entry?.endDay || '').trim().slice(0, 10) || null,
     });
   });
 
   return [...capacityByCaterer.values()];
+};
+
+/** Partial-stay rows: [{ rollNumber, startDay, endDay }] (blank dates = period bounds). Last row per roll wins. */
+const normalizeStudentDateRanges = (values = []) => {
+  const byRoll = new Map();
+  (Array.isArray(values) ? values : []).forEach((entry) => {
+    const rollNumber = normalizeRollNumber(entry?.rollNumber);
+    if (!rollNumber) return;
+    byRoll.set(rollNumber, {
+      rollNumber,
+      startDay: String(entry?.startDay || '').trim().slice(0, 10) || null,
+      endDay: String(entry?.endDay || '').trim().slice(0, 10) || null,
+    });
+  });
+  return [...byRoll.values()];
 };
 
 const normalizeMealSlots = (values = []) => {
@@ -157,6 +176,7 @@ const serializeAutoAllocation = (run) => {
     unallocatedBefore: Number(run.unallocatedBefore || 0),
     assigned: Number(run.assigned || 0),
     leftOver: Number(run.leftOver || 0),
+    noFunds: Number(run.noFunds || 0),
     byCaterer: (Array.isArray(run.byCaterer) ? run.byCaterer : []).map((entry) => ({
       catererId: String(entry.catererId?._id || entry.catererId || ''),
       assigned: Number(entry.assigned || 0),
@@ -255,7 +275,7 @@ const loadPeriodTags = async (periodIds = []) => {
   return byPeriod;
 };
 
-const serializePeriod = (period, eligibleCounts = {}, tags = []) => {
+const serializePeriod = (period, eligibleCounts = {}, tags = [], semesterById = new Map()) => {
   const caterers = Array.isArray(period.catererIds)
     ? period.catererIds.filter((item) => item && typeof item === 'object' && item.name).map(serializeCaterer)
     : [];
@@ -277,6 +297,8 @@ const serializePeriod = (period, eligibleCounts = {}, tags = []) => {
         maxStudentCount,
         allocatedCount,
         remainingSeats: Math.max(maxStudentCount - allocatedCount, 0),
+        startDay: entry.startDay || null,
+        endDay: entry.endDay || null,
       };
     })
     : [];
@@ -305,6 +327,17 @@ const serializePeriod = (period, eligibleCounts = {}, tags = []) => {
     // Rebate rules are global now (config `diningRebate`); periods no longer carry them.
     rebateSettings: null,
     dailyRate: Math.max(0, Number(period.dailyRate || 0)),
+    billingPeriodId: period.billingPeriodId ? String(period.billingPeriodId) : null,
+    semester: (() => {
+      const semester = period.billingPeriodId ? semesterById.get(String(period.billingPeriodId)) : null;
+      return semester ? { id: String(semester._id), name: semester.name, startDate: semester.startDate, endDate: semester.endDate } : null;
+    })(),
+    requireFunds: Boolean(period.requireFunds),
+    studentDateRanges: (Array.isArray(period.studentDateRanges) ? period.studentDateRanges : []).map((entry) => ({
+      rollNumber: entry.rollNumber,
+      startDay: entry.startDay || null,
+      endDay: entry.endDay || null,
+    })),
     eligibleStudentCount: period.eligibilityMode === ELIGIBILITY_MODE_CUSTOM
       ? eligibleRollNumbers.length
       : Number(eligibleCounts[period.eligibilityMode] || 0),
@@ -315,6 +348,14 @@ const serializePeriod = (period, eligibleCounts = {}, tags = []) => {
     createdAt: period.createdAt,
     updatedAt: period.updatedAt,
   };
+};
+
+/** Semesters referenced by these periods: Map(id -> semester). */
+const loadSemesters = async (periods = []) => {
+  const ids = [...new Set(periods.map((period) => (period.billingPeriodId ? String(period.billingPeriodId) : '')).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const semesters = await billingQueries.findBillingPeriodsByIds(ids);
+  return new Map(semesters.map((semester) => [String(semester._id), semester]));
 };
 
 const formatPeriodDate = (value) => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -386,9 +427,36 @@ class DiningPeriodService {
     // Optional: when disabled the period has no self-registration window and the
     // admin assigns caterers manually. Backward-compatible default is enabled.
     const registrationEnabled = payload.registrationEnabled !== false;
+    // New periods require funds unless the admin unticks it; an edit that
+    // omits the field keeps the stored value.
+    const requireFunds = payload.requireFunds === undefined
+      ? (existingPeriod ? Boolean(existingPeriod.requireFunds) : true)
+      : Boolean(payload.requireFunds);
+    // Editing without sending a semester keeps the current one.
+    const billingPeriodId = String(
+      (payload.billingPeriodId === undefined && existingPeriod ? existingPeriod.billingPeriodId : payload.billingPeriodId) || ''
+    ).trim();
+    const studentDateRanges = payload.studentDateRanges === undefined
+      ? normalizeStudentDateRanges(existingPeriod?.studentDateRanges)
+      : normalizeStudentDateRanges(payload.studentDateRanges);
 
     if (!startDate || Number.isNaN(startDate.getTime()) || !endDate || Number.isNaN(endDate.getTime())) {
       return { error: 'Start date and end date are required' };
+    }
+
+    if (!billingPeriodId || !mongoose.Types.ObjectId.isValid(billingPeriodId)) {
+      return { error: 'Choose the semester this dining period belongs to' };
+    }
+    const semester = await billingQueries.findBillingPeriodById(billingPeriodId);
+    if (!semester) return { error: 'The selected semester does not exist' };
+    if (semester.isArchived && String(existingPeriod?.billingPeriodId || '') !== billingPeriodId) {
+      return { error: 'The selected semester is archived' };
+    }
+    const periodFromKey = dayKeyOf(startDate);
+    const periodToKey = dayKeyOf(endDate);
+    if (!semester.startDate || !semester.endDate
+      || periodFromKey < dayKeyOf(semester.startDate) || periodToKey > dayKeyOf(semester.endDate)) {
+      return { error: `The dining period must lie inside the semester "${semester.name}" (${semester.startDate ? formatPeriodDate(semester.startDate) : '?'} – ${semester.endDate ? formatPeriodDate(semester.endDate) : '?'})` };
     }
 
     if (registrationEnabled) {
@@ -495,6 +563,20 @@ class DiningPeriodService {
       return { error: 'Each caterer must have a maximum student count of at least 1' };
     }
 
+    // Optional caterer service days, inside the period.
+    for (const entry of catererCapacities) {
+      for (const day of [entry.startDay, entry.endDay]) {
+        if (day && (!isDayKey(day) || day < periodFromKey || day > periodToKey)) {
+          return { error: 'Caterer start and end dates must be valid days inside the dining period' };
+        }
+      }
+      if (entry.startDay && entry.endDay && entry.startDay > entry.endDay) {
+        return { error: 'A caterer\'s start date must be before or equal to its end date' };
+      }
+      if (entry.startDay === periodFromKey) entry.startDay = null;
+      if (entry.endDay === periodToKey) entry.endDay = null;
+    }
+
     const existingAllocatedCountByCaterer = getExistingAllocatedCountByCaterer(existingPeriod);
     const removedAllocatedCaterer = [...existingAllocatedCountByCaterer.entries()]
       .find(([catererId, allocatedCount]) => allocatedCount > 0 && !capacityCatererSet.has(catererId));
@@ -522,6 +604,34 @@ class DiningPeriodService {
 
     if (eligibleRollNumbers.length > MAX_BULK_RECORDS) {
       return { error: `Maximum ${MAX_BULK_RECORDS} roll numbers are allowed per request` };
+    }
+
+    // Students registered for only part of the period.
+    if (studentDateRanges.length > MAX_BULK_RECORDS) {
+      return { error: `Maximum ${MAX_BULK_RECORDS} student date rows are allowed per period` };
+    }
+    for (const entry of studentDateRanges) {
+      for (const day of [entry.startDay, entry.endDay]) {
+        if (day && (!isDayKey(day) || day < periodFromKey || day > periodToKey)) {
+          return { error: `Dates for ${entry.rollNumber} must be valid days inside the dining period` };
+        }
+      }
+      if (!entry.startDay && !entry.endDay) {
+        return { error: `${entry.rollNumber} needs a start date, an end date, or both` };
+      }
+      if (entry.startDay && entry.endDay && entry.startDay > entry.endDay) {
+        return { error: `The start date for ${entry.rollNumber} is after its end date` };
+      }
+    }
+    if (studentDateRanges.length > 0) {
+      const known = await studentProfileQueries.findByRollNumbers(studentDateRanges.map((entry) => entry.rollNumber), { select: 'rollNumber', lean: true });
+      const knownSet = new Set(known.map((profile) => normalizeRollNumber(profile.rollNumber)));
+      const unknown = studentDateRanges.map((entry) => entry.rollNumber).filter((roll) => !knownSet.has(roll));
+      if (unknown.length > 0) {
+        const sample = unknown.slice(0, 8).join(', ');
+        const suffix = unknown.length > 8 ? ` and ${unknown.length - 8} more` : '';
+        return { error: `Student dates list has unknown roll numbers: ${sample}${suffix}` };
+      }
     }
 
     const activeCatererCount = await diningQueries.countCaterers({
@@ -583,6 +693,9 @@ class DiningPeriodService {
         weekSchedule,
         dateSchedule,
         dailyRate,
+        billingPeriodId,
+        requireFunds,
+        studentDateRanges,
         eligibilityMode,
         eligibleRollNumbers: eligibilityMode === ELIGIBILITY_MODE_CUSTOM ? resolvedRollNumbers : [],
         eligibleStudentCount,
@@ -603,8 +716,11 @@ class DiningPeriodService {
       countEligibleByMode(),
     ]);
 
-    const tagsByPeriod = await loadPeriodTags(periods.map((period) => period._id));
-    return success(periods.map((period) => serializePeriod(period, eligibleCounts, tagsByPeriod.get(String(period._id)) || [])));
+    const [tagsByPeriod, semesterById] = await Promise.all([
+      loadPeriodTags(periods.map((period) => period._id)),
+      loadSemesters(periods),
+    ]);
+    return success(periods.map((period) => serializePeriod(period, eligibleCounts, tagsByPeriod.get(String(period._id)) || [], semesterById)));
   }
 
   async createDiningPeriod(payload, actor = null) {
@@ -634,8 +750,8 @@ class DiningPeriodService {
       lean: true,
     });
 
-    const tagsByPeriod = await loadPeriodTags([period._id]);
-    return success(serializePeriod(populatedPeriod, validation.data.eligibleStudentCount, tagsByPeriod.get(String(period._id)) || []), 201, 'Dining period created successfully');
+    const [tagsByPeriod, semesterById] = await Promise.all([loadPeriodTags([period._id]), loadSemesters([populatedPeriod])]);
+    return success(serializePeriod(populatedPeriod, validation.data.eligibleStudentCount, tagsByPeriod.get(String(period._id)) || [], semesterById), 201, 'Dining period created successfully');
   }
 
   async updateDiningPeriod(periodId, payload, actor = null) {
@@ -696,8 +812,8 @@ class DiningPeriodService {
       lean: true,
     });
 
-    const tagsByPeriod = await loadPeriodTags([updatedPeriod._id]);
-    return success(serializePeriod(updatedPeriod, validation.data.eligibleStudentCount, tagsByPeriod.get(String(updatedPeriod._id)) || []), 200, 'Dining period updated successfully');
+    const [tagsByPeriod, semesterById] = await Promise.all([loadPeriodTags([updatedPeriod._id]), loadSemesters([updatedPeriod])]);
+    return success(serializePeriod(updatedPeriod, validation.data.eligibleStudentCount, tagsByPeriod.get(String(updatedPeriod._id)) || [], semesterById), 200, 'Dining period updated successfully');
   }
 
   async changeArchiveStatus(periodId, status) {
@@ -720,13 +836,14 @@ class DiningPeriodService {
       return notFound('Dining period');
     }
 
-    const [eligibleCounts, tagsByPeriod] = await Promise.all([
+    const [eligibleCounts, tagsByPeriod, semesterById] = await Promise.all([
       countEligibleByMode(),
       loadPeriodTags([updatedPeriod._id]),
+      loadSemesters([updatedPeriod]),
     ]);
 
     return success(
-      serializePeriod(updatedPeriod, eligibleCounts, tagsByPeriod.get(String(updatedPeriod._id)) || []),
+      serializePeriod(updatedPeriod, eligibleCounts, tagsByPeriod.get(String(updatedPeriod._id)) || [], semesterById),
       200,
       updatedPeriod.isArchived ? 'Dining period archived successfully' : 'Dining period unarchived successfully',
     );

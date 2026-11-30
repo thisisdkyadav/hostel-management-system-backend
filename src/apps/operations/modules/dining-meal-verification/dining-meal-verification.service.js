@@ -1,4 +1,5 @@
 import { findMealSlotForTime, resolveMealSlotsForDay } from "../../../../services/dining/mealSchedule.js"
+import { catererOnDay, todayKey as localDayKey } from "../../../../services/dining/allocationDays.js"
 import { coversDayFilter } from "../../../../services/dining/periodDay.js"
 import mongoose from "mongoose"
 import { studentProfileQueries } from "../../../../services/student/studentProfileQueries.service.js"
@@ -297,7 +298,11 @@ const recordDiningMealAttempt = async ({
     studentProfile.userId?._id || studentProfile.userId
   )
 
-  if (!allocation) {
+  // The caterer serving the student on the scan day: none outside their dates
+  // (partial stay, stopped allocation, caterer not serving yet), and an
+  // earlier caterer for days before a mid-period move.
+  const expectedCatererId = allocation ? catererOnDay(period, allocation, localDayKey(scannedAt)) : null
+  if (!expectedCatererId) {
     const record = await createVerificationRecord({
       period,
       catererId,
@@ -313,7 +318,6 @@ const recordDiningMealAttempt = async ({
     return success({ verification: await serializeRecordWithTags(record) }, 201, STATUS_MESSAGES[NOT_ALLOCATED_STATUS])
   }
 
-  const expectedCatererId = allocation.catererId
   if (String(expectedCatererId) !== String(catererId)) {
     const record = await createVerificationRecord({
       period,
@@ -569,9 +573,11 @@ export const getCurrentMealAvailableStudents = async ({ user = null } = {}) => {
   }
 
   const mealSlot = getMealSlotForDate(period, now)
-  const allocations = await allocationQueries.findAllocationsByPeriodAndCaterer(period._id, caterer._id, {
+  // Only students this caterer serves today (partial stays / stopped allocations drop out).
+  const servedToday = localDayKey(now)
+  const allocations = (await allocationQueries.findAllocationsByPeriodAndCaterer(period._id, caterer._id, {
     populateStudent: true,
-  })
+  })).filter((allocation) => catererOnDay(period, allocation, servedToday) === String(caterer._id))
 
   const studentUserIds = allocations.map((allocation) => allocation.studentUserId).filter(Boolean)
   const verificationQuery = {

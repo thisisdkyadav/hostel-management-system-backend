@@ -10,12 +10,16 @@
  * is the capacity authority, local counts are only used to pick a caterer.
  * Rows it creates are marked `unregistered` (no student rebates for the
  * period until Admin / Dining Office clears the mark).
+ * When the period requires funds, a student whose semester funds don't cover
+ * the period on a caterer is not placed there (counted in `noFunds` if no
+ * caterer fits).
  */
 
 import { diningOwner } from '../../../../services/dining/diningOwner.service.js';
 import { allocationOwner } from '../../../../services/dining/allocationOwner.service.js';
 import { allocationQueries } from '../../../../services/dining/allocationQueries.service.js';
 import { studentProfileQueries } from '../../../../services/student/studentProfileQueries.service.js';
+import { createFundsGate } from '../../../../services/dining/fundsGate.js';
 
 const normalizeRollNumber = (value = '') => String(value || '').trim().toUpperCase();
 
@@ -47,6 +51,7 @@ const loadUnallocatedStudents = async (period) => {
 
 const allocatePeriod = async (period) => {
   const students = await loadUnallocatedStudents(period);
+  const gate = await createFundsGate(period);
   const caterers = (period.catererCapacities || []).map((entry) => ({
     catererId: idOf(entry.catererId),
     max: Number(entry.maxStudentCount || 0),
@@ -54,15 +59,25 @@ const allocatePeriod = async (period) => {
     full: false,
     assigned: 0,
   }));
-  const result = { unallocatedBefore: students.length, assigned: 0, leftOver: 0 };
+  const result = { unallocatedBefore: students.length, assigned: 0, leftOver: 0, noFunds: 0 };
 
   for (const student of students) {
+    // Caterers whose service days this student's funds can't cover are skipped.
+    const affordable = new Set(
+      caterers
+        .filter((caterer) => gate.check({ studentUserId: student.userId, rollNumber: student.rollNumber }, caterer.catererId).ok)
+        .map((caterer) => caterer.catererId)
+    );
+    if (affordable.size === 0) {
+      result.noFunds += 1;
+      continue;
+    }
     let placed = false;
     let settled = false; // placed, or skipped because someone else allocated them
     let failed = false;
     while (!settled && !failed) {
       const candidates = caterers
-        .filter((caterer) => !caterer.full && caterer.allocated < caterer.max)
+        .filter((caterer) => !caterer.full && caterer.allocated < caterer.max && affordable.has(caterer.catererId))
         .sort(compareCaterers);
       if (candidates.length === 0) break;
       const caterer = candidates[0];
@@ -113,7 +128,7 @@ export const runDueDiningAutoAllocations = async ({ now = new Date() } = {}) => 
       const outcome = await allocatePeriod(period);
       await diningOwner.recordAutoAllocationResult(period._id, { status: 'completed', completedAt: new Date(), ...outcome });
       results.push({ periodId: String(period._id), status: 'completed', ...outcome });
-      console.log(`[scheduler] dining period ${period._id} auto-allocation: ${outcome.assigned} assigned, ${outcome.leftOver} left over of ${outcome.unallocatedBefore} unallocated`);
+      console.log(`[scheduler] dining period ${period._id} auto-allocation: ${outcome.assigned} assigned, ${outcome.leftOver} left over, ${outcome.noFunds} without funds of ${outcome.unallocatedBefore} unallocated`);
     } catch (error) {
       const message = error?.message || String(error);
       console.error(`[scheduler] dining period ${period._id} auto-allocation failed:`, message);

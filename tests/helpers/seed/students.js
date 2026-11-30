@@ -201,13 +201,24 @@ export async function createDiningAllocation({
   })
 }
 
-export async function createBillingPeriod({ name, diningPeriodIds = [], isArchived = false } = {}) {
-  const { DiningBillingPeriod } = await models()
-  return DiningBillingPeriod.create({
+// A semester. Dining periods passed in are linked to it (billingPeriodId) and,
+// unless given, its dates span them.
+export async function createBillingPeriod({ name, diningPeriodIds = [], startDate, endDate, isArchived = false } = {}) {
+  const { DiningBillingPeriod, DiningPeriod } = await models()
+  const periods = diningPeriodIds.length
+    ? await DiningPeriod.find({ _id: { $in: diningPeriodIds } }).select("startDate endDate").lean()
+    : []
+  const times = (field) => periods.map((p) => new Date(p[field]).getTime())
+  const semester = await DiningBillingPeriod.create({
     name: name ?? `Billing ${unique()}`,
-    diningPeriodIds,
+    startDate: startDate ?? (periods.length ? new Date(Math.min(...times("startDate"))) : utcDay(-400)),
+    endDate: endDate ?? (periods.length ? new Date(Math.max(...times("endDate"))) : utcDay(400)),
     isArchived,
   })
+  if (diningPeriodIds.length) {
+    await DiningPeriod.updateMany({ _id: { $in: diningPeriodIds } }, { $set: { billingPeriodId: semester._id } })
+  }
+  return semester
 }
 
 export async function createBillingAccount({
@@ -215,7 +226,9 @@ export async function createBillingAccount({
   studentUserId,
   studentProfileId = undefined,
   rollNumber = "",
-  allocatedAmount = 0,
+  allocatedAmount = undefined, // legacy single pot: treated as the institute fund
+  instituteAmount = undefined,
+  hcuAmount = 0,
 } = {}) {
   const { DiningBillingAccount } = await models()
   return DiningBillingAccount.create({
@@ -223,7 +236,8 @@ export async function createBillingAccount({
     studentUserId,
     studentProfileId,
     rollNumber,
-    allocatedAmount,
+    instituteAmount: instituteAmount ?? allocatedAmount ?? 0,
+    hcuAmount,
   })
 }
 

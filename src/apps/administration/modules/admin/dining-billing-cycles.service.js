@@ -15,6 +15,17 @@ import { listDayKeys, normalizeDay } from '../../../../services/dining/dining-re
 import { resolveMealSlotsForDay } from '../../../../services/dining/mealSchedule.js';
 import { loadBillingPeriodAccounts } from './dining-billing.service.js';
 import { allocationScopes, clipRebate, rebateScopeFilter } from '../../../../services/dining/rebateScope.js';
+import { computeBills } from '../../../../services/dining/billingData.js';
+import { sumBills } from '../../../../services/dining/billingEngine.js';
+import { todayKey as localTodayKey } from '../../../../services/dining/allocationDays.js';
+
+/** Semesters of these periods: Map(periodId -> [semester]). */
+const semestersByPeriod = async (periods) => {
+  const ids = [...new Set(periods.map((period) => idOf(period.billingPeriodId)).filter(Boolean))];
+  const semesters = ids.length ? await billingQueries.findBillingPeriodsByIds(ids) : [];
+  const byId = new Map(semesters.map((semester) => [idOf(semester), semester]));
+  return new Map(periods.map((period) => [idOf(period), byId.has(idOf(period.billingPeriodId)) ? [byId.get(idOf(period.billingPeriodId))] : []]));
+};
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
 const idOf = (value) => String(value?._id || value || '');
@@ -42,7 +53,7 @@ const cycleDays = (period, today) => {
   return { allKeys, elapsedKeys, elapsedSet: new Set(elapsedKeys), mealsOfferedPerStudent };
 };
 
-const summarizeCycle = ({ period, today, allocationRows, stats, rebates, feePeriods }) => {
+const summarizeCycle = ({ period, today, allocationRows, stats, rebates, feePeriods, bills = [] }) => {
   const { allKeys, elapsedKeys, elapsedSet, mealsOfferedPerStudent } = cycleDays(period, today);
   const dailyRate = Math.max(0, Number(period.dailyRate || 0));
   const capacities = new Map((period.catererCapacities || []).map((entry) => [idOf(entry.catererId), Number(entry.maxStudentCount || 0)]));
@@ -69,8 +80,8 @@ const summarizeCycle = ({ period, today, allocationRows, stats, rebates, feePeri
     });
   });
 
-  const chargeableDays = Math.max(0, allocated * elapsedKeys.length - elapsedRebateDays);
-  const projectedDays = Math.max(0, allocated * allKeys.length - approvedRebateDays);
+  // Billed figures come from the charge engine (partial stays, stops, caterer moves).
+  const billTotals = sumBills(bills);
   const mealsOffered = allocated * mealsOfferedPerStudent;
 
   return {
@@ -93,10 +104,10 @@ const summarizeCycle = ({ period, today, allocationRows, stats, rebates, feePeri
     mealsOffered,
     attendanceRate: mealsOffered > 0 ? round2(((stats?.verified || 0) / mealsOffered) * 100) : null,
     rebates: { approved: approvedRebates, pending: pendingRebates, approvedDays: approvedRebateDays, elapsedDays: elapsedRebateDays, students: rebaters.size },
-    billedDays: chargeableDays,
-    billedAmount: round2(chargeableDays * dailyRate),
-    projectedAmount: round2(projectedDays * dailyRate),
-    rebateSavings: round2(elapsedRebateDays * dailyRate),
+    billedDays: billTotals.toDate.payableDays,
+    billedAmount: billTotals.toDate.amount,
+    projectedAmount: billTotals.amount,
+    rebateSavings: round2(billTotals.toDate.rebateDays * dailyRate),
     feePeriods: feePeriods.map((fee) => ({ id: idOf(fee), name: fee.name, isArchived: Boolean(fee.isArchived) })),
   };
 };
@@ -110,12 +121,19 @@ export const getBillingCycles = async () => {
   if (!periods.length) return success([]);
 
   const periodIds = periods.map((period) => period._id);
-  const [allocationCounts, verificationStats, rosterRows, feePeriods] = await Promise.all([
+  const [allocationCounts, verificationStats, rosterRows, feeByPeriod, bills] = await Promise.all([
     allocationQueries.countAllocationsByPeriodsAndCaterer(periodIds),
     diningQueries.aggregateVerificationStatsByPeriods(periodIds),
     allocationQueries.findAllocationSummariesByPeriods(periodIds),
-    billingQueries.findBillingPeriodsByDiningPeriods(periodIds),
+    semestersByPeriod(periods),
+    computeBills(periods, { today: localTodayKey() }),
   ]);
+  const billsByPeriod = new Map();
+  bills.forEach(({ period, bill }) => {
+    const key = idOf(period);
+    if (!billsByPeriod.has(key)) billsByPeriod.set(key, []);
+    billsByPeriod.get(key).push(bill);
+  });
   // Rebates are standalone: each period gets its allocated students' rebates, clipped to its days.
   const scopes = allocationScopes(periods, rosterRows);
   const rebateFilter = rebateScopeFilter(scopes, { status: ['approved', 'pending'] });
@@ -146,7 +164,8 @@ export const getBillingCycles = async () => {
       allocationRows: allocationsByPeriod.get(key) || new Map(),
       stats: statsByPeriod.get(key),
       rebates: rebatesByPeriod.get(key) || [],
-      feePeriods: feePeriods.filter((fee) => (fee.diningPeriodIds || []).some((item) => idOf(item) === key)),
+      feePeriods: feeByPeriod.get(key) || [],
+      bills: billsByPeriod.get(key) || [],
     });
   }));
 };
@@ -157,12 +176,15 @@ export const getBillingCycle = async (periodId) => {
   if (!period) return notFound('Dining period');
 
   const objectId = period._id;
-  const [allocations, meals, issues, feePeriods] = await Promise.all([
-    allocationQueries.findCycleAllocations(objectId),
+  const [allocations, meals, issues, feeByPeriod] = await Promise.all([
+    allocationQueries.findBillingAllocations([objectId]),
     diningQueries.aggregateCycleMeals(objectId, TIMEZONE),
     diningQueries.countCycleIssues(objectId),
-    billingQueries.findBillingPeriodsByDiningPeriods([objectId]),
+    semestersByPeriod([period]),
   ]);
+  const feePeriods = feeByPeriod.get(idOf(period)) || [];
+  const billByUser = new Map((await computeBills([period], { allocations, today: localTodayKey() }))
+    .map(({ allocation, bill }) => [idOf(allocation.studentUserId), bill]));
   // Rebates (any status) of the allocated students, clipped to this period's days.
   const [scope] = allocationScopes([period], allocations.map((row) => ({ periodId: objectId, studentUserId: row.studentUserId, unregistered: row.unregistered })));
   const rebateFilter = rebateScopeFilter([scope]);
@@ -226,7 +248,8 @@ export const getBillingCycle = async (periodId) => {
     const mealEntry = mealsByUser.get(userKey);
     const rebateEntry = rebatesByUser.get(userKey) || { approvedDays: 0, elapsedDays: 0, pending: 0, rejected: 0 };
     const fee = feeByUser.get(userKey);
-    const chargeableDays = Math.max(0, elapsedKeys.length - rebateEntry.elapsedDays);
+    const bill = billByUser.get(userKey);
+    const chargeableDays = bill ? bill.toDate.payableDays : 0;
     return {
       studentUserId: userKey,
       rollNumber: profile?.rollNumber || allocation.rollNumber || '',
@@ -248,8 +271,8 @@ export const getBillingCycle = async (periodId) => {
       pendingRebates: rebateEntry.pending,
       rejectedRebates: rebateEntry.rejected,
       chargeableDays,
-      billed: round2(chargeableDays * dailyRate),
-      fee: fee ? { paid: fee.allocatedAmount, charged: fee.totalCharged, balance: fee.balance, clearance: fee.clearance } : null,
+      billed: bill ? bill.toDate.amount : 0,
+      fee: fee ? { paid: fee.funds, institute: fee.instituteAmount, hcu: fee.hcuAmount, charged: fee.totalCharged, balance: fee.balance, clearance: fee.clearance } : null,
     };
   }).sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
 
@@ -266,6 +289,7 @@ export const getBillingCycle = async (periodId) => {
     },
     rebates: rebates.filter((rebate) => rebate.status !== 'rejected'),
     feePeriods,
+    bills: [...billByUser.values()],
   });
 
   return success({

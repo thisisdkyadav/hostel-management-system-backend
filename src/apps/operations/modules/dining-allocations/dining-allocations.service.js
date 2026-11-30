@@ -178,7 +178,7 @@ const buildAllocationRoster = async ({ user, query = {}, onlyStudentUserId = nul
       ? allocationQueries.findAllocationsByPeriodAndCaterer(period._id, caterer._id)
       : allocationQueries.findAllocationsByPeriod(period._id),
     diningQueries.findCaterers({ _id: { $in: period.catererIds || [] } }, { select: "name email", lean: true }),
-    oversight ? billingQueries.findBillingPeriodsByDiningPeriods([period._id]) : [],
+    oversight && period.billingPeriodId ? billingQueries.findBillingPeriodsByIds([period.billingPeriodId]) : [],
   ])
   const allocations = onlyStudentUserId
     ? allAllocations.filter((row) => idOf(row.studentUserId) === String(onlyStudentUserId))
@@ -191,7 +191,7 @@ const buildAllocationRoster = async ({ user, query = {}, onlyStudentUserId = nul
     studentDetails(userIds),
     phase === "upcoming" || !userIds.length ? [] : diningQueries.aggregateCycleMeals(period._id, TIMEZONE),
     findPeriodRebates(period, allocations),
-    activeFee ? loadBillingPeriodAccounts(activeFee) : null,
+    activeFee ? loadBillingPeriodAccounts(activeFee, { withNames: false }) : null,
     // Allocation tags of this period + standalone tags overlapping its days.
     loadTagContext({ periods: [period], fromKey: getDayKey(period.startDate), toKey: getDayKey(period.endDate), studentUserIds: userIds }),
     loadClearedByNames(allocations),
@@ -263,7 +263,7 @@ const buildAllocationRoster = async ({ user, query = {}, onlyStudentUserId = nul
       billed: round2(chargeableDays * dailyRate),
       tags: tagContext.studentTagMap(key),
       ...(oversight
-        ? { fee: fee ? { paid: fee.allocatedAmount, charged: fee.totalCharged, balance: fee.balance, clearance: fee.clearance } : null }
+        ? { fee: fee ? { paid: fee.funds, institute: fee.instituteAmount, hcu: fee.hcuAmount, charged: fee.totalCharged, balance: fee.balance, clearance: fee.clearance } : null }
         : {}),
     }
   }).sort((a, b) => a.rollNumber.localeCompare(b.rollNumber))

@@ -42,6 +42,9 @@ import {
   getDiningBillingCycles,
   getDiningBillingCycle,
   getDiningBillingPeriods,
+  getDiningBillingAccountHistory,
+  getDiningSemesterOptions,
+  getDiningSheetData,
   updateDiningBillingPeriod,
   updateDiningBillingPeriodArchiveStatus,
 } from './diningBillingController.js';
@@ -188,6 +191,7 @@ router.get('/caterers', diningStaff, requireRouteAccess('route.admin.caterers'),
 router.post('/caterers', diningStaff, requireRouteAccess('route.admin.caterers'), createCaterer);
 router.put('/caterers/:id', diningStaff, requireRouteAccess('route.admin.caterers'), updateCaterer);
 router.put('/caterers/:id/archive', diningStaff, requireRouteAccess('route.admin.caterers'), updateCatererArchiveStatus);
+router.get('/dining-periods/semesters', diningStaff, requireRouteAccess('route.admin.diningPeriods'), getDiningSemesterOptions);
 router.get('/dining-periods', diningStaff, requireRouteAccess('route.admin.diningPeriods'), getDiningPeriods);
 router.post('/dining-periods', diningStaff, requireRouteAccess('route.admin.diningPeriods'), createDiningPeriod);
 router.put('/dining-periods/:id', diningStaff, requireRouteAccess('route.admin.diningPeriods'), updateDiningPeriod);
@@ -224,6 +228,8 @@ router.put('/dining-billing-periods/:id/archive', diningStaff, requireRouteAcces
 router.get('/dining-billing-cycles', diningStaff, requireRouteAccess('route.admin.diningBilling'), getDiningBillingCycles);
 router.get('/dining-billing-cycles/:id', diningStaff, requireRouteAccess('route.admin.diningBilling'), getDiningBillingCycle);
 router.get('/dining-billing-periods/:id/accounts', diningStaff, requireRouteAccess('route.admin.diningBilling'), getDiningBillingAccounts);
+router.get('/dining-billing-periods/:id/sheet', diningStaff, requireRouteAccess('route.admin.diningBilling'), getDiningSheetData);
+router.get('/dining-billing-periods/:id/accounts/:studentUserId/history', diningStaff, requireRouteAccess('route.admin.diningBilling'), getDiningBillingAccountHistory);
 router.post('/dining-billing-periods/:id/accounts/bulk', diningStaff, requireRouteAccess('route.admin.diningBilling'), bulkUpdateDiningBillingAccounts);
 
 // Admin-only routes

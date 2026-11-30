@@ -20,6 +20,8 @@ import { studentProfileQueries } from "../../../../services/student/studentProfi
 import { MAX_BULK_RECORDS } from "../../../../core/constants/system-limits.constants.js"
 import { allocationOwner } from "../../../../services/dining/allocationOwner.service.js"
 import { allocationQueries } from "../../../../services/dining/allocationQueries.service.js"
+import { createFundsGate, fundsMessage } from "../../../../services/dining/fundsGate.js"
+import { isDayKey, studentDateRange, studentRange, todayKey } from "../../../../services/dining/allocationDays.js"
 
 const normalizeRollNumber = (value = "") => String(value || "").trim().toUpperCase()
 
@@ -40,6 +42,10 @@ const reasonMessage = (result, catererLabel = "the selected caterer") => {
       return "Seat availability changed while assigning. Please try again."
     case "not-found":
       return "This student is not allocated in this period."
+    case "after-stay":
+      return "The change date is after the student's last day in this period."
+    case "no-funds":
+      return fundsMessage(result)
     default:
       return "Unable to update the allocation. Please try again."
   }
@@ -72,7 +78,27 @@ const serializeStudentRow = (allocation) => {
     batch: profile?.batch || null,
     selectedAt: allocation.selectedAt,
     unregistered: Boolean(allocation.unregistered),
+    endDay: allocation.endDay || null,
+    catererSince: allocation.catererSince || null,
+    catererHistory: (allocation.catererHistory || []).map((entry) => ({
+      catererId: String(entry.catererId),
+      startDay: entry.startDay || null,
+      endDay: entry.endDay,
+    })),
   }
+}
+
+/** The period-listed date range of a student (partial stay), or null. */
+const listedRange = (period, rollNumber) => {
+  const entry = studentDateRange(period, rollNumber)
+  return entry ? { startDay: entry.startDay || null, endDay: entry.endDay || null } : null
+}
+
+/** The change date for a move: the given "YYYY-MM-DD", else today. */
+const resolveEffectiveDay = (value) => {
+  const raw = String(value || "").trim().slice(0, 10)
+  if (!raw) return { day: todayKey() }
+  return isDayKey(raw) ? { day: raw } : { error: "Invalid change date (use YYYY-MM-DD)" }
 }
 
 const loadPeriodWithCaterers = (periodId) =>
@@ -100,7 +126,7 @@ class DiningAllocationService {
     allocations.forEach((allocation) => {
       const catererId = String(allocation.catererId)
       if (!rowsByCaterer.has(catererId)) rowsByCaterer.set(catererId, [])
-      rowsByCaterer.get(catererId).push(serializeStudentRow(allocation))
+      rowsByCaterer.get(catererId).push({ ...serializeStudentRow(allocation), dateRange: listedRange(period, allocation.rollNumber) })
     })
     rowsByCaterer.forEach((rows) => rows.sort((a, b) => (a.rollNumber || "").localeCompare(b.rollNumber || "")))
 
@@ -142,7 +168,7 @@ class DiningAllocationService {
   }
 
   /** Resolve a caterer target + student identity and assign/move one student. */
-  async assignStudent(periodId, payload = {}) {
+  async assignStudent(periodId, payload = {}, actorId = null) {
     if (!mongoose.Types.ObjectId.isValid(periodId)) return badRequest("Invalid dining period")
 
     const catererId = String(payload.catererId || "").trim()
@@ -155,6 +181,18 @@ class DiningAllocationService {
     const student = await this.resolveStudent(payload)
     if (student.error) return badRequest(student.error)
 
+    const effective = resolveEffectiveDay(payload.effectiveDate)
+    if (effective.error) return badRequest(effective.error)
+
+    // New allocations must be covered by the student's semester funds when the
+    // period requires it (no override). Moving an allocated student is not checked.
+    const existing = await allocationQueries.findAllocation(periodId, student.userId)
+    if (!existing) {
+      const gate = await createFundsGate(period, { studentUserIds: [student.userId] })
+      const funds = gate.check({ studentUserId: student.userId, rollNumber: student.rollNumber }, catererId)
+      if (!funds.ok) return badRequest(`${student.rollNumber}: ${fundsMessage(funds)}`)
+    }
+
     const result = await allocationOwner.assignStudent({
       periodId,
       studentUserId: student.userId,
@@ -162,6 +200,8 @@ class DiningAllocationService {
       rollNumber: student.rollNumber,
       catererId,
       force: Boolean(payload.force),
+      effectiveDay: effective.day,
+      changedBy: actorId,
     })
 
     if (!result.ok) {
@@ -172,13 +212,14 @@ class DiningAllocationService {
     const messageByStatus = {
       assigned: `Assigned ${student.rollNumber} successfully`,
       moved: `Moved ${student.rollNumber} successfully`,
+      resumed: `${student.rollNumber} is back on this caterer`,
       unchanged: `${student.rollNumber} is already on this caterer`,
     }
     return success({ status: result.status, rollNumber: student.rollNumber }, 200, messageByStatus[result.status])
   }
 
   /** Assign a roll-number list to one caterer; reports a per-row breakdown. */
-  async bulkAssign(periodId, payload = {}) {
+  async bulkAssign(periodId, payload = {}, actorId = null) {
     if (!mongoose.Types.ObjectId.isValid(periodId)) return badRequest("Invalid dining period")
 
     const catererId = String(payload.catererId || "").trim()
@@ -197,10 +238,18 @@ class DiningAllocationService {
     const force = Boolean(payload.force)
     const catererLabel = getCatererLabelMap(period).get(catererId) || "the selected caterer"
 
+    const effective = resolveEffectiveDay(payload.effectiveDate)
+    if (effective.error) return badRequest(effective.error)
+
     const profiles = await studentProfileQueries.findByRollNumbers(rollNumbers, { select: "_id userId rollNumber status", lean: true })
     const profileByRoll = new Map(profiles.map((profile) => [normalizeRollNumber(profile.rollNumber), profile]))
+    const [gate, existingRows] = await Promise.all([
+      createFundsGate(period, { studentUserIds: profiles.map((profile) => profile.userId) }),
+      allocationQueries.findAllocationsByPeriod(periodId),
+    ])
+    const allocatedUsers = new Set(existingRows.map((row) => String(row.studentUserId)))
 
-    const summary = { assigned: 0, moved: 0, unchanged: 0, failed: 0 }
+    const summary = { assigned: 0, moved: 0, resumed: 0, unchanged: 0, failed: 0 }
     const failures = []
 
     // Sequential so the capacity guard sees each prior assignment (a parallel
@@ -213,6 +262,15 @@ class DiningAllocationService {
         continue
       }
 
+      if (!allocatedUsers.has(String(profile.userId))) {
+        const funds = gate.check({ studentUserId: profile.userId, rollNumber: profile.rollNumber }, catererId)
+        if (!funds.ok) {
+          summary.failed += 1
+          failures.push({ rollNumber, reason: fundsMessage(funds) })
+          continue
+        }
+      }
+
       const result = await allocationOwner.assignStudent({
         periodId,
         studentUserId: profile.userId,
@@ -220,6 +278,8 @@ class DiningAllocationService {
         rollNumber: normalizeRollNumber(profile.rollNumber),
         catererId,
         force,
+        effectiveDay: effective.day,
+        changedBy: actorId,
       })
 
       if (result.ok) {
@@ -230,7 +290,7 @@ class DiningAllocationService {
       }
     }
 
-    const changed = summary.assigned + summary.moved
+    const changed = summary.assigned + summary.moved + summary.resumed
     const message = summary.failed > 0
       ? `Assigned ${changed}, ${summary.unchanged} unchanged, ${summary.failed} failed`
       : `Assigned ${changed} student${changed === 1 ? "" : "s"} to ${catererLabel}`
@@ -238,17 +298,40 @@ class DiningAllocationService {
     return success({ summary, failures }, 200, message)
   }
 
-  /** Remove one student's allocation from the period. */
-  async removeStudent(periodId, studentUserId) {
+  /**
+   * Take a student off the period. Before their stay starts the allocation is
+   * deleted. Once it has started it is STOPPED instead: `lastDay` (default
+   * today) is their last charged day, so the days they stayed still bill.
+   */
+  async removeStudent(periodId, studentUserId, { lastDay = null, actorId = null } = {}) {
     if (!mongoose.Types.ObjectId.isValid(periodId)) return badRequest("Invalid dining period")
     if (!mongoose.Types.ObjectId.isValid(String(studentUserId))) return badRequest("Invalid student")
 
-    const result = await allocationOwner.removeStudent({ periodId, studentUserId })
-    if (!result.ok) {
-      if (result.reason === "not-found") return notFound("Student allocation")
-      return badRequest(reasonMessage(result))
+    const period = await diningQueries.findPeriodById(periodId, { select: "startDate endDate catererCapacities studentDateRanges", lean: true })
+    if (!period) return notFound("Dining period")
+    const allocation = await allocationQueries.findAllocation(periodId, studentUserId)
+    if (!allocation) return notFound("Student allocation")
+
+    const rawLast = String(lastDay || "").trim().slice(0, 10)
+    if (rawLast && !isDayKey(rawLast)) return badRequest("Invalid last day (use YYYY-MM-DD)")
+    const range = studentRange(period, { rollNumber: allocation.rollNumber })
+    const last = rawLast || todayKey()
+
+    // Not started yet (or stopped before the first day): nothing to bill, delete.
+    if (!range || last < range.fromKey) {
+      const result = await allocationOwner.removeStudent({ periodId, studentUserId })
+      if (!result.ok) {
+        if (result.reason === "not-found") return notFound("Student allocation")
+        return badRequest(reasonMessage(result))
+      }
+      return success({ removed: true, stopped: false }, 200, "Student removed from the period")
     }
-    return success({ removed: true }, 200, "Student removed from the period")
+
+    if (last >= range.toKey) return badRequest("The last day must be before the student's final day in this period")
+
+    const result = await allocationOwner.stopStudent({ periodId, studentUserId, lastDay: last, endedBy: actorId })
+    if (!result.ok) return notFound("Student allocation")
+    return success({ removed: false, stopped: true, lastDay: last }, 200, `Stopped ${allocation.rollNumber}: charged up to ${last}`)
   }
 
   /** Recompute the per-caterer seat counters from the actual allocation rows. */

@@ -22,6 +22,7 @@ import {
   previewStudentDiningRebate,
   getStudentDiningRebates,
 } from '../../../../services/dining/dining-rebate.service.js';
+import { createFundsGate, fundsMessage } from '../../../../services/dining/fundsGate.js';
 import { getStudentDiningBilling } from '../../../administration/modules/admin/dining-billing.service.js';
 import { tagOwner } from '../../../../services/dining/tagOwner.service.js';
 import { getSelectionQuestions, validateSelectionAnswers } from './dining.tags.service.js';
@@ -278,6 +279,12 @@ export const selectStudentDiningCaterer = async (userId, catererId, periodId = n
   // Every live allocation tag of the period must be answered yes/no.
   const tagCheck = await validateSelectionAnswers(period._id, tagAnswers);
   if (tagCheck.error) return badRequest(tagCheck.error);
+
+  // When the period requires it, the student's semester funds must cover the
+  // whole period on this caterer.
+  const gate = await createFundsGate(period, { studentUserIds: [userId] });
+  const funds = gate.check({ studentUserId: userId, rollNumber: profile.rollNumber }, catererId);
+  if (!funds.ok) return forbidden(fundsMessage(funds, { self: true }));
 
   // The seat counter + allocation row are updated atomically inside the owner
   // (capacity-guarded, race-safe); self-select never forces past a full caterer.

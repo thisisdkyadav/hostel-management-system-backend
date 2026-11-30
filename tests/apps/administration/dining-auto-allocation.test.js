@@ -26,10 +26,13 @@ const ADMIN = "/api/v1/admin"
 const HOUR = 60 * 60 * 1000
 
 let adminApi
+let semesterId
 
 beforeAll(async () => {
   await setupTestDb()
   adminApi = await as(await seed.admin())
+  const semester = await adminApi.post(`${ADMIN}/dining-billing-periods`).send({ name: "Auto Semester", startDate: utcDay(-400), endDate: utcDay(400) })
+  semesterId = semester.body.data.id
 })
 
 afterAll(async () => {
@@ -54,6 +57,8 @@ const periodPayload = (caterers, extra = {}) => ({
   dailyRate: 100,
   eligibilityMode: "all-active",
   mealSlots: [{ name: "Dinner", startTime: "19:00", endTime: "22:00" }],
+  billingPeriodId: semesterId,
+  requireFunds: false,
   catererIds: caterers.map((c) => String(c._id)),
   catererCapacities: caps(caterers),
   ...extra,
