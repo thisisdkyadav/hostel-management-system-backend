@@ -75,13 +75,14 @@ const DiningAllocationSchema = new mongoose.Schema(
     // affected). Missing = by `unregistered`: auto-allocated students pay for
     // every day but the caterer is paid only for days they ate at least one
     // meal; everyone else pays the caterer for every payable day.
+    //   all      - every payable day (overrides the auto-allocated default)
     //   eaten    - only payable days with at least one verified meal
     //   from-day - only payable days on or after `fromDay` (card taken late)
     //   none     - no days (card never taken)
     catererPay: {
       type: new mongoose.Schema(
         {
-          basis: { type: String, enum: ["eaten", "from-day", "none"], required: true },
+          basis: { type: String, enum: ["all", "eaten", "from-day", "none"], required: true },
           fromDay: { type: String, default: null },
           note: { type: String, default: "" },
         },
