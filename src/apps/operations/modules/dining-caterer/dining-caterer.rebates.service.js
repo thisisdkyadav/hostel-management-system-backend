@@ -3,7 +3,7 @@ import { allocationQueries } from "../../../../services/dining/allocationQueries
 import { serializeDiningRebate } from "../../../../services/dining/dining-rebate.service.js"
 import { success } from "../../../../services/base/index.js"
 import { loadTagContext } from "../../../../services/dining/tagResolve.js"
-import { allocationScopes, keysInRange, periodKeyRange, rebateEligibleAllocations, rebateScopeFilter } from "../../../../services/dining/rebateScope.js"
+import { allocationScopes, countsRebates, isOfficeRebate, keysInRange, periodKeyRange, rebateScopeFilter, scopeHasRebate } from "../../../../services/dining/rebateScope.js"
 import {
   idOf, dayKey, shiftDay, dayKeys, validateRange, getCatererScope, getPeriodScope,
   serializeCaterer, studentDetails, serializeStudent,
@@ -19,24 +19,30 @@ const serializeRebate = (rebate, profile) => {
 /**
  * Rebates are standalone date ranges; a caterer sees the days of a rebate that
  * fall in its periods while the student is allocated to it. `rosters` is one
- * entry per caterer period: { period, fromKey, toKey, students:Set }. Only
- * rebate-counting allocations (not `unregistered`) are in `students`.
+ * entry per caterer period: { period, fromKey, toKey, students:Set, officeStudents:Set }.
+ * `unregistered` allocations go to `officeStudents` (only office-added rebates count).
  */
 const buildRosters = (periods, allocations) => {
   const students = new Map()
-  for (const allocation of rebateEligibleAllocations(allocations)) {
+  const office = new Map()
+  for (const allocation of allocations || []) {
+    const bucket = countsRebates(allocation) ? students : office
     const id = idOf(allocation.periodId)
-    if (!students.has(id)) students.set(id, new Set())
-    students.get(id).add(idOf(allocation.studentUserId))
+    if (!bucket.has(id)) bucket.set(id, new Set())
+    bucket.get(id).add(idOf(allocation.studentUserId))
   }
   return periods
-    .map((period) => ({ period, ...periodKeyRange(period, dayKey), students: students.get(idOf(period)) || new Set() }))
+    .map((period) => ({
+      period, ...periodKeyRange(period, dayKey),
+      students: students.get(idOf(period)) || new Set(),
+      officeStudents: office.get(idOf(period)) || new Set(),
+    }))
     .sort((a, b) => (a.fromKey < b.fromKey ? -1 : a.fromKey > b.fromKey ? 1 : 0))
 }
 
 /** The rebate's placements at this caterer: one per period where the student is allocated here. */
 const catererPlacements = (rebate, rosters, caterer) => rosters
-  .filter((roster) => roster.students.has(idOf(rebate.studentUserId)))
+  .filter((roster) => roster.students.has(idOf(rebate.studentUserId)) || (roster.officeStudents.has(idOf(rebate.studentUserId)) && isOfficeRebate(rebate)))
   .map((roster) => ({ roster, dateKeys: keysInRange(rebate, roster.fromKey, roster.toKey) }))
   .filter(({ dateKeys }) => dateKeys.length)
   .map(({ roster, dateKeys }) => ({
@@ -89,11 +95,11 @@ const loadCalendar = async (caterer, from, to, { populate = false } = {}) => {
   }
   // A rebate belongs to every period whose rebate-counting roster (here) has its
   // student; calendarDay checks the day. Unregistered students stay in the
-  // headcount roster (expected to eat) but attribute no rebate days.
+  // headcount roster (expected to eat) and attribute only office-added rebates.
   for (const scope of scopes) {
     if (!rosterByPeriod.has(scope.periodId)) continue
-    const counted = new Set(scope.studentUserIds.map(idOf))
-    rebatesByPeriod.set(scope.periodId, rebates.filter((rebate) => counted.has(idOf(rebate.studentUserId)) && keysInRange(rebate, scope.fromKey, scope.toKey).length))
+    const counted = scopeHasRebate(scope)
+    rebatesByPeriod.set(scope.periodId, rebates.filter((rebate) => counted(rebate) && keysInRange(rebate, scope.fromKey, scope.toKey).length))
   }
   // One tag context for the whole calendar: headcount per tag on each day.
   const tagContext = await loadTagContext({

@@ -3,7 +3,7 @@ import { allocationQueries } from "../../../../services/dining/allocationQueries
 import { badRequest, success } from "../../../../services/base/index.js"
 import { idOf, dayKey, localDay, shiftDay, dayKeys, mealSlots, mealState } from "../dining-caterer/dining-caterer.service.js"
 import { calendarDay } from "../dining-caterer/dining-caterer.rebates.service.js"
-import { rebateEligibleAllocations } from "../../../../services/dining/rebateScope.js"
+import { countsRebates } from "../../../../services/dining/rebateScope.js"
 
 const minutes = (time) => {
   const [hour, minute] = time.split(":").map(Number)
@@ -56,7 +56,7 @@ export const getDiningInsightsOverview = async ({ query = {} } = {}) => {
     diningQueries.findRebates({ $or: [
       { status: "approved", dateKeys: { $in: rebateDates } },
       { status: "pending", dateKeys: { $elemMatch: { $gte: today } } },
-    ] }, { lean: true, select: "studentUserId dateKeys status" }),
+    ] }, { lean: true, select: "studentUserId dateKeys status createdBy requestGroupId" }),
   ])
   const contains = (period, date) => dayKey(period.startDate) <= date && dayKey(period.endDate) >= date
   const currentPeriods = periods.filter((period) => contains(period, today))
@@ -69,21 +69,22 @@ export const getDiningInsightsOverview = async ({ query = {} } = {}) => {
   for (const row of allocations) addToSet(rosters, `${idOf(row.periodId)}:${idOf(row.catererId)}`, idOf(row.studentUserId))
   // Rebates are standalone: a rebate day counts for the (period, caterer) the
   // student is allocated to in the period covering that day. An `unregistered`
-  // allocation attributes no rebate days (the student stays expected to eat).
+  // allocation attributes only office-added rebates (the student stays expected to eat).
   const periodById = new Map(periods.map((period) => [idOf(period), period]))
   const membershipsByStudent = new Map()
-  for (const row of rebateEligibleAllocations(allocations)) {
+  for (const row of allocations) {
     const period = periodById.get(idOf(row.periodId))
     if (!period) continue
     const student = idOf(row.studentUserId)
     if (!membershipsByStudent.has(student)) membershipsByStudent.set(student, [])
-    membershipsByStudent.get(student).push({ period, periodId: idOf(period), catererId: idOf(row.catererId) })
+    membershipsByStudent.get(student).push({ period, periodId: idOf(period), catererId: idOf(row.catererId), row })
   }
   const rebateByRosterDay = new Map()
   const rebatesByRoster = new Map()
   for (const rebate of rebates) {
     const student = idOf(rebate.studentUserId)
     for (const membership of membershipsByStudent.get(student) || []) {
+      if (!countsRebates(membership.row, rebate)) continue
       const days = rebate.dateKeys.filter((date) => contains(membership.period, date))
       // Yesterday's rebate still marks "returning" on the period's first day.
       if (!days.length && !rebate.dateKeys.includes(shiftDay(dayKey(membership.period.startDate), -1))) continue

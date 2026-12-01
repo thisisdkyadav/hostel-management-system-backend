@@ -9,7 +9,7 @@ import { fileAccessService } from "../storage/file-access.service.js"
 import { isMediaRef } from "../storage/file-ref.service.js"
 import { badRequest, notFound, success } from "../base/index.js"
 import { auditService } from "../audit/audit.service.js"
-import { countsRebates, keysInRange, periodKeyRange, rebateEligibleAllocations, rebateScopeFilter } from "./rebateScope.js"
+import { countsRebates, keysInRange, periodKeyRange, rebateEligibleAllocations, rebateScopeFilter, rosterScope } from "./rebateScope.js"
 import { DINING_REBATE_CONFIG_KEY, REBATE_MAX_ADVANCE_MONTHS, resolveRebateRules } from "./rebateRules.js"
 
 const APPROVED_STATUS = "approved"
@@ -171,7 +171,7 @@ const studentIdOf = (rebate) => String(rebate.studentUserId?._id || rebate.stude
  * read for the whole list. Returns new objects with `placements` and
  * `unplacedDayCount` (raw docs otherwise unchanged, ready for serializeDiningRebate).
  * A placement's `counted` is false when the student's allocation in that
- * period is `unregistered` (those days attribute nowhere until it is cleared).
+ * period is `unregistered` and the student (not the office) added the rebate.
  */
 export const attachRebatePlacements = async (rebates = []) => {
   const list = (Array.isArray(rebates) ? rebates : []).filter(Boolean)
@@ -193,9 +193,7 @@ export const attachRebatePlacements = async (rebates = []) => {
       ? { id: allocation.catererId._id, name: allocation.catererId.name }
       : null,
   ]))
-  const unregisteredStudentPeriods = new Set(allocations
-    .filter((allocation) => !countsRebates(allocation))
-    .map((allocation) => `${allocation.studentUserId}:${allocation.periodId}`))
+  const allocationByStudentPeriod = new Map(allocations.map((allocation) => [`${allocation.studentUserId}:${allocation.periodId}`, allocation]))
 
   return list.map((rebate) => {
     const dateKeys = Array.isArray(rebate.dateKeys) ? rebate.dateKeys : []
@@ -209,7 +207,10 @@ export const attachRebatePlacements = async (rebates = []) => {
         periodId: period._id,
         period: serializePeriod(period),
         caterer: catererByStudentPeriod.get(`${studentIdOf(rebate)}:${period._id}`) || null,
-        counted: !unregisteredStudentPeriods.has(`${studentIdOf(rebate)}:${period._id}`),
+        counted: (() => {
+          const allocation = allocationByStudentPeriod.get(`${studentIdOf(rebate)}:${period._id}`)
+          return !allocation || countsRebates(allocation, rebate)
+        })(),
         dayCount: keys.length,
         dateKeys: keys,
       })
@@ -648,8 +649,7 @@ const getPeriodForDay = async (day) => (
  */
 const countApprovedRebatesForCatererDay = async ({ periodId, catererId, dateKey }) => {
   const rows = await allocationQueries.findAttributionRowsByPeriodAndCaterer(periodId, catererId)
-  const studentUserIds = rebateEligibleAllocations(rows).map((row) => row.studentUserId)
-  const filter = rebateScopeFilter([{ studentUserIds, fromKey: dateKey, toKey: dateKey }], { status: APPROVED_STATUS })
+  const filter = rebateScopeFilter([rosterScope(rows, dateKey, dateKey)], { status: APPROVED_STATUS })
   return {
     allocatedStudentCount: rows.length,
     approvedRebateCount: filter ? await diningQueries.countRebates(filter) : 0,
@@ -719,8 +719,7 @@ export const getApprovedRebateStudentIdsForDay = async ({ periodId, catererId, d
   if (dateKey < range.fromKey || dateKey > range.toKey) return new Set()
 
   const rows = await allocationQueries.findAttributionRowsByPeriodAndCaterer(periodId, catererId)
-  const studentUserIds = rebateEligibleAllocations(rows).map((row) => row.studentUserId)
-  const filter = rebateScopeFilter([{ studentUserIds, fromKey: dateKey, toKey: dateKey }], { status: APPROVED_STATUS })
+  const filter = rebateScopeFilter([rosterScope(rows, dateKey, dateKey)], { status: APPROVED_STATUS })
   if (!filter) return new Set()
 
   const rebates = await diningQueries.findRebates(filter, { select: "studentUserId", lean: true })

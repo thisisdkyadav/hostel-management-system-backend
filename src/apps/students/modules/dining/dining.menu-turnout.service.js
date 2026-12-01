@@ -16,7 +16,7 @@
 
 import { diningQueries } from '../../../../services/dining/diningQueries.service.js';
 import { allocationQueries } from '../../../../services/dining/allocationQueries.service.js';
-import { rebateEligibleAllocations, rebateScopeFilter } from '../../../../services/dining/rebateScope.js';
+import { rebateScopeFilter, rosterScope } from '../../../../services/dining/rebateScope.js';
 import { getStudentMenu } from '../../../operations/modules/dining-menu/dining-menu.service.js';
 import { idOf, dayKey, shiftDay, localDay, mealSlots } from '../../../operations/modules/dining-caterer/dining-caterer.service.js';
 
@@ -56,8 +56,7 @@ const computeCatererDays = async (catererId, dates) => {
 
   const rosters = await Promise.all(used.map((period) => allocationQueries.findAllocationsByPeriodAndCaterer(period._id, catererId)));
   const rosterOf = new Map(used.map((period, index) => [idOf(period), rosters[index]]));
-  const eligible = rebateEligibleAllocations(rosters.flat()).map((row) => row.studentUserId);
-  const rebateFilter = rebateScopeFilter([{ studentUserIds: eligible, fromKey: from, toKey: to }], { status: 'approved' });
+  const rebateFilter = rebateScopeFilter([rosterScope(rosters.flat(), from, to)], { status: 'approved' });
 
   const [rebates, scans] = await Promise.all([
     rebateFilter ? diningQueries.findRebates(rebateFilter, { lean: true, select: 'studentUserId dateKeys' }) : [],

@@ -10,6 +10,7 @@ import { diningQueries } from "./diningQueries.service.js"
 import { allocationQueries } from "./allocationQueries.service.js"
 import { billingQueries } from "./billingQueries.service.js"
 import { periodRange, todayKey } from "./allocationDays.js"
+import { isOfficeRebate } from "./rebateScope.js"
 import { accountFunds, catererPayBasis, computeAllocationBill, sumBills } from "./billingEngine.js"
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100
@@ -24,29 +25,36 @@ export const findSemesterPeriods = (semesterId, { select = PERIOD_SELECT } = {})
 
 /**
  * Approved rebate days of these students inside [fromKey, toKey]:
- * Map(studentUserId -> Map(dayKey -> 'short-term' | 'long-term')).
+ * { all, office }, each Map(studentUserId -> Map(dayKey -> 'short-term' | 'long-term')).
+ * `office` holds only days of rebates Admin / Dining Office added (what an
+ * auto-allocated student's bill counts).
  */
 export const loadApprovedRebateDays = async (studentUserIds = [], fromKey, toKey) => {
-  const result = new Map()
+  const all = new Map()
+  const office = new Map()
   const ids = [...new Set(studentUserIds.map(idOf))].filter(Boolean)
-  if (!ids.length || !fromKey || !toKey) return result
+  if (!ids.length || !fromKey || !toKey) return { all, office }
   const rebates = await diningQueries.findRebates(
     {
       studentUserId: { $in: ids.map(toObjectId) },
       status: "approved",
       dateKeys: { $elemMatch: { $gte: fromKey, $lte: toKey } },
     },
-    { select: "studentUserId dateKeys type", lean: true }
+    { select: "studentUserId dateKeys type createdBy requestGroupId", lean: true }
   )
-  for (const rebate of rebates) {
-    const userId = idOf(rebate.studentUserId)
-    if (!result.has(userId)) result.set(userId, new Map())
-    const days = result.get(userId)
+  const add = (target, userId, rebate) => {
+    if (!target.has(userId)) target.set(userId, new Map())
+    const days = target.get(userId)
     for (const key of rebate.dateKeys || []) {
       if (key >= fromKey && key <= toKey) days.set(key, rebate.type === "long-term" ? "long-term" : "short-term")
     }
   }
-  return result
+  for (const rebate of rebates) {
+    const userId = idOf(rebate.studentUserId)
+    add(all, userId, rebate)
+    if (isOfficeRebate(rebate)) add(office, userId, rebate)
+  }
+  return { all, office }
 }
 
 const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata"
@@ -100,7 +108,8 @@ export const computeBills = async (periods = [], { allocations = null, studentUs
       const bill = computeAllocationBill({
         period,
         allocation,
-        rebateTypeByDay: rebateDays.get(idOf(allocation.studentUserId)),
+        rebateTypeByDay: rebateDays.all.get(idOf(allocation.studentUserId)),
+        officeRebateTypeByDay: rebateDays.office.get(idOf(allocation.studentUserId)),
         eatenDays: eatenDays.get(`${idOf(allocation.periodId)}|${idOf(allocation.studentUserId)}`),
         today,
       })

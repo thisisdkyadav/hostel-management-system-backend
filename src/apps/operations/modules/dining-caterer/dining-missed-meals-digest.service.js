@@ -85,21 +85,22 @@ export const findStudentsWhoMissedMeals = async (date) => {
     diningQueries.distinctVerifiedStudents({ studentUserId: { $in: candidates }, scannedAt: { $gte: localDay(date), $lt: localDay(shiftDay(date, 1)) } }),
     diningQueries.findRebates(
       { studentUserId: { $in: candidates }, status: "approved", dateKeys: { $in: dayKeys(from, date) } },
-      { lean: true, select: "studentUserId dateKeys" }
+      { lean: true, select: "studentUserId dateKeys createdBy requestGroupId" }
     ),
   ])
   const ate = new Set(ateOnDate.map(idOf))
-  const awayDays = new Map()
+  const awayRebates = new Map()
   for (const rebate of rebates) {
     const id = idOf(rebate.studentUserId)
-    if (!awayDays.has(id)) awayDays.set(id, new Set())
-    rebate.dateKeys.forEach((key) => awayDays.get(id).add(key))
+    if (!awayRebates.has(id)) awayRebates.set(id, [])
+    awayRebates.get(id).push(rebate)
   }
-  // A rebate day excuses the student only under a rebate-counting (registered) allocation.
+  // A rebate day excuses the student only when it counts under their allocation
+  // (an auto-allocated student only by an office-added rebate).
   const expectedOn = (studentId, key) => {
     const allocation = allocationOn(studentId, key)
     if (!allocation) return false
-    return !(countsRebates(allocation.row) && awayDays.get(studentId)?.has(key))
+    return !(awayRebates.get(studentId) || []).some((rebate) => rebate.dateKeys.includes(key) && countsRebates(allocation.row, rebate))
   }
 
   const missed = candidates.filter((studentId) => !ate.has(studentId) && expectedOn(studentId, date))

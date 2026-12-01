@@ -102,14 +102,15 @@ describe("computeAllocationBill", () => {
     expect(bill).toMatchObject({ days: 7, payableDays: 7, amount: 875 })
   })
 
-  it("unregistered (auto-allocated) students get no rebate days", () => {
+  it("unregistered (auto-allocated) students count only office-added rebate days", () => {
     const bill = computeAllocationBill({
       period,
       allocation: allocation({ unregistered: true }),
-      rebateTypeByDay: rebates([["2026-09-02", "short-term"]]),
+      rebateTypeByDay: rebates([["2026-09-02", "short-term"], ["2026-09-10", "long-term"]]),
+      officeRebateTypeByDay: rebates([["2026-09-10", "long-term"]]),
       today: "2026-09-30",
     })
-    expect(bill).toMatchObject({ days: 30, rebateDays: 0, amount: 3750 })
+    expect(bill).toMatchObject({ days: 30, rebateDays: 1, longDays: 1, amount: 3625 })
   })
 
   it("partial-stay student with a late-starting caterer", () => {

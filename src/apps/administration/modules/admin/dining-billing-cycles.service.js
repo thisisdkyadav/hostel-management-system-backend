@@ -14,7 +14,7 @@ import { studentProfileQueries } from '../../../../services/student/studentProfi
 import { listDayKeys, normalizeDay } from '../../../../services/dining/dining-rebate.service.js';
 import { resolveMealSlotsForDay } from '../../../../services/dining/mealSchedule.js';
 import { loadBillingPeriodAccounts } from './dining-billing.service.js';
-import { allocationScopes, clipRebate, rebateScopeFilter } from '../../../../services/dining/rebateScope.js';
+import { allocationScopes, clipRebate, rebateScopeFilter, scopeHasRebate } from '../../../../services/dining/rebateScope.js';
 import { computeBills } from '../../../../services/dining/billingData.js';
 import { sumBills } from '../../../../services/dining/billingEngine.js';
 import { todayKey as localTodayKey } from '../../../../services/dining/allocationDays.js';
@@ -137,7 +137,7 @@ export const getBillingCycles = async () => {
   // Rebates are standalone: each period gets its allocated students' rebates, clipped to its days.
   const scopes = allocationScopes(periods, rosterRows);
   const rebateFilter = rebateScopeFilter(scopes, { status: ['approved', 'pending'] });
-  const rebates = rebateFilter ? await diningQueries.findRebates(rebateFilter, { select: 'studentUserId status dateKeys', lean: true }) : [];
+  const rebates = rebateFilter ? await diningQueries.findRebates(rebateFilter, { select: 'studentUserId status dateKeys createdBy requestGroupId', lean: true }) : [];
 
   const allocationsByPeriod = new Map();
   allocationCounts.forEach(({ _id, count }) => {
@@ -147,9 +147,9 @@ export const getBillingCycles = async () => {
   });
   const statsByPeriod = new Map(verificationStats.map((row) => [idOf(row._id), row]));
   const rebatesByPeriod = new Map(scopes.map((scope) => {
-    const students = new Set(scope.studentUserIds.map(idOf));
+    const counted = scopeHasRebate(scope);
     const own = rebates
-      .filter((rebate) => students.has(idOf(rebate.studentUserId)))
+      .filter(counted)
       .map((rebate) => clipRebate(rebate, scope.fromKey, scope.toKey))
       .filter((rebate) => rebate.dayCount > 0);
     return [scope.periodId, own];
@@ -188,7 +188,7 @@ export const getBillingCycle = async (periodId) => {
   // Rebates (any status) of the allocated students, clipped to this period's days.
   const [scope] = allocationScopes([period], allocations.map((row) => ({ periodId: objectId, studentUserId: row.studentUserId, unregistered: row.unregistered })));
   const rebateFilter = rebateScopeFilter([scope]);
-  const rebates = (rebateFilter ? await diningQueries.findRebates(rebateFilter, { select: 'studentUserId status dateKeys', lean: true }) : [])
+  const rebates = (rebateFilter ? await diningQueries.findRebates(rebateFilter, { select: 'studentUserId status dateKeys createdBy requestGroupId', lean: true }) : [])
     .map((rebate) => clipRebate(rebate, scope.fromKey, scope.toKey));
 
   const today = normalizeDay(new Date());

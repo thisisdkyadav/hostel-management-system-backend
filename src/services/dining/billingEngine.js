@@ -6,8 +6,8 @@
  * day. Each day's charge goes to the caterer serving them that day, so a
  * student moved mid-period pays each caterer for its own days.
  *
- * An `unregistered` allocation (auto-allocated) gets no rebate days: every
- * served day is charged.
+ * An `unregistered` allocation (auto-allocated) counts only rebates the office
+ * added (the student can't apply); every other served day is charged.
  *
  * The caterer is paid separately (`catererDays` / `catererAmount`) by the
  * allocation's caterer-pay basis (catererPayBasis): normally every payable
@@ -75,12 +75,13 @@ const catererPaysDay = (pay, key, eaten) => {
  * @param {Object} args.period            lean period (startDate, endDate, dailyRate, catererCapacities, studentDateRanges)
  * @param {Object} args.allocation        lean allocation (catererId, rollNumber, catererSince, catererHistory, endDay, unregistered)
  * @param {Map}    [args.rebateTypeByDay] dayKey -> 'short-term' | 'long-term' (the student's APPROVED rebate days)
+ * @param {Map}    [args.officeRebateTypeByDay] the same, only rebates Admin / Dining Office added (used when `unregistered`)
  * @param {Set}    [args.eatenDays]       day keys with at least one verified meal (needed for the 'eaten' basis)
  * @param {string} args.today             day key; days after it are not yet charged (toDate)
  */
-export const computeAllocationBill = ({ period, allocation, rebateTypeByDay = new Map(), eatenDays = null, today }) => {
+export const computeAllocationBill = ({ period, allocation, rebateTypeByDay = new Map(), officeRebateTypeByDay = new Map(), eatenDays = null, today }) => {
   const rate = Math.max(0, Number(period?.dailyRate || 0))
-  const rebates = countsRebates(allocation) ? rebateTypeByDay : new Map()
+  const rebates = (countsRebates(allocation) ? rebateTypeByDay : officeRebateTypeByDay) || new Map()
   const pay = catererPayBasis(allocation)
   const eatenSet = eatenDays || new Set()
   const total = emptyTally()

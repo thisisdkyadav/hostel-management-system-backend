@@ -4,12 +4,13 @@
  *
  * The workbook pays a caterer nothing for a student's days before they took
  * their mess card ("Late Cards" = days without a card) and nothing at all for
- * "No Card Taken" students. Student bills are unchanged; only the caterer's
- * pay changes, through allocation.catererPay:
+ * "No Card Taken" students. Both are treated as auto-allocated (`unregistered`:
+ * billed every day, only office-added rebates count; the workbook-imported
+ * rebates are office-added), and the caterer's pay is set by allocation.catererPay:
  *   late card -> { basis: "from-day", fromDay: first served day + late days }
  *   no card   -> { basis: "none" }
  * A No Card student with no allocation in the period gets one with Surinder
- * Arora (registered, so their rebates still count).
+ * Arora (auto-allocated).
  * The card day = the first day the student is served + the late days.
  *
  * Input: JSON { entries: [{ period: "Autumn N", roll, email, kind: "late"|"nocard", late, block, wbDays }] }
@@ -90,7 +91,7 @@ const run = async () => {
     if (entry.kind === "nocard") {
       const catererPay = { basis: "none", fromDay: null, note: "No card taken (Autumn 2026 workbook)" }
       if (allocation) {
-        if (allocation.catererPay?.basis === "none") { count("nocard: already set"); continue }
+        if (allocation.catererPay?.basis === "none" && allocation.unregistered) { count("nocard: already set"); continue }
         updates.push({ _id: allocation._id, catererPay })
         count("nocard: set on existing allocation")
       } else {
@@ -102,7 +103,7 @@ const run = async () => {
           rollNumber: String(profile.rollNumber || entry.roll).trim().toUpperCase(),
           catererId: arora._id,
           selectedAt: new Date(),
-          unregistered: false,
+          unregistered: true,
           catererPay,
         })
         count("nocard: new allocation with Surinder Arora")
@@ -124,7 +125,7 @@ const run = async () => {
     if (entry.wbDays && Number(entry.wbDays) !== served.length) note(entry, `Workbook ${entry.wbDays} days, SMS ${served.length} days; card day counted from the first SMS day (${served[0]})`)
     const fromDay = addDaysKey(served[0], Number(entry.late))
     const catererPay = { basis: "from-day", fromDay, note: `Card taken late: ${entry.late} days without a card (Autumn 2026 workbook)` }
-    if (allocation.catererPay?.basis === "from-day" && allocation.catererPay.fromDay === fromDay) { count("late: already set"); continue }
+    if (allocation.catererPay?.basis === "from-day" && allocation.catererPay.fromDay === fromDay && allocation.unregistered) { count("late: already set"); continue }
     updates.push({ _id: allocation._id, catererPay })
     count("late: set")
   }
@@ -134,7 +135,7 @@ const run = async () => {
 
   if (APPLY) {
     if (updates.length) {
-      await DiningAllocation.bulkWrite(updates.map(({ _id, catererPay }) => ({ updateOne: { filter: { _id }, update: { $set: { catererPay } } } })), { ordered: true })
+      await DiningAllocation.bulkWrite(updates.map(({ _id, catererPay }) => ({ updateOne: { filter: { _id }, update: { $set: { catererPay, unregistered: true } } } })), { ordered: true })
     }
     if (inserts.length) await DiningAllocation.insertMany(inserts, { ordered: true })
     console.log("Written.")

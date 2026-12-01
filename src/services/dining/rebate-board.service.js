@@ -424,7 +424,10 @@ export const searchRebateStudents = async ({ query = {} } = {}) => {
  * days land, live rebates it collides with (blocking), and rule warnings
  * (not blocking for the office). Returns { response } on bad input.
  */
-const planRebate = async ({ studentUserIds, startDate, endDate, type, excludeRebateId = null }) => {
+// A new board rebate is office-added; an edited one keeps who added it.
+const OFFICE_ADDED = { createdBy: "office" }
+
+const planRebate = async ({ studentUserIds, startDate, endDate, type, excludeRebateId = null, source = OFFICE_ADDED }) => {
   const ids = [...new Set((studentUserIds || []).map(String))]
   if (!ids.length) return { response: badRequest("Pick at least one student") }
   if (ids.length > MAX_STUDENTS) return { response: badRequest(`At most ${MAX_STUDENTS} students at a time`) }
@@ -480,7 +483,7 @@ const planRebate = async ({ studentUserIds, startDate, endDate, type, excludeReb
       const allocation = allocationBy.get(`${id}:${period.id}`)
       const label = rangeLabel(period.fromKey, period.toKey)
       if (!allocation) warnings.push(`${dayWord(inside.length)} ${inside.length === 1 ? "falls" : "fall"} in ${label}, where the student has no caterer yet: they count once allocated`)
-      else if (!countsRebates(allocation)) warnings.push(`${dayWord(inside.length)} ${inside.length === 1 ? "falls" : "fall"} in ${label}, where the student was auto-allocated: they won't count until that is cleared`)
+      else if (!countsRebates(allocation, source)) warnings.push(`${dayWord(inside.length)} ${inside.length === 1 ? "falls" : "fall"} in ${label}, where the student was auto-allocated: the student asked for this rebate, so it won't count until that is cleared`)
       if (finalType === "short-term") {
         const used = new Set(shortTerm.filter((rebate) => String(rebate.studentUserId) === id)
           .flatMap((rebate) => rebate.dateKeys.filter((key) => key >= period.fromKey && key <= period.toKey)))
@@ -493,7 +496,7 @@ const planRebate = async ({ studentUserIds, startDate, endDate, type, excludeReb
         period: { id: period.id, startDate: period.fromKey, endDate: period.toKey },
         caterer: allocation?.catererId?.name ? { name: allocation.catererId.name } : null,
         allocated: Boolean(allocation),
-        counted: Boolean(allocation) && countsRebates(allocation),
+        counted: Boolean(allocation) && countsRebates(allocation, source),
         dayCount: inside.length,
       }
     }).filter(Boolean)
@@ -545,14 +548,16 @@ const conflictMessage = (plan) => {
 export const previewBoardRebate = async ({ payload = {} } = {}) => {
   let studentUserIds = payload.studentUserIds
   let excludeRebateId = null
+  let source = OFFICE_ADDED
   if (payload.rebateId) {
     if (!isId(payload.rebateId)) return badRequest("Invalid rebate")
-    const rebate = await diningQueries.findRebateById(payload.rebateId, { select: "studentUserId", lean: true })
+    const rebate = await diningQueries.findRebateById(payload.rebateId, { select: "studentUserId createdBy requestGroupId", lean: true })
     if (!rebate) return notFound("Dining rebate")
     studentUserIds = [rebate.studentUserId]
     excludeRebateId = rebate._id
+    source = rebate
   }
-  const result = await planRebate({ studentUserIds, startDate: payload.startDate, endDate: payload.endDate, type: payload.type, excludeRebateId })
+  const result = await planRebate({ studentUserIds, startDate: payload.startDate, endDate: payload.endDate, type: payload.type, excludeRebateId, source })
   return result.response || success({ plan: publicPlan(result.plan) })
 }
 
@@ -637,6 +642,7 @@ export const updateBoardRebate = async ({ rebateId, payload = {}, user }) => {
     endDate: payload.endDate ?? rebate.endDate,
     type,
     excludeRebateId: rebate._id,
+    source: rebate,
   })
   if (result.response) return result.response
   const { plan, start, end } = result

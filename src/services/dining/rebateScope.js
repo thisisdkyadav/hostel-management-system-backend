@@ -9,20 +9,46 @@
  * period (optionally one caterer) and that period's day keys (YYYY-MM-DD).
  *
  * An allocation marked `unregistered` (auto-allocated: the student never chose
- * a caterer) contributes NO rebate days: those days are charged and the student
- * is expected to eat. Clearing the mark brings them back (computed at read
- * time). Every allocation read feeding attribution must select `unregistered`.
+ * a caterer) counts only rebates the office added (Admin / Dining Office
+ * created it, `createdBy` set, or the workbook import made it): the student
+ * cannot apply there, and their own rebates don't count until the mark is
+ * cleared (computed at read time). Every allocation read feeding attribution
+ * must select `unregistered`; rebate reads checked with countsRebates(allocation,
+ * rebate) must select `createdBy requestGroupId`.
  */
 
 import mongoose from "mongoose"
 
 const toObjectId = (value) => (value instanceof mongoose.Types.ObjectId ? value : new mongoose.Types.ObjectId(String(value?._id || value)))
 
-/** Does this allocation row attribute rebate days? (false when `unregistered`). */
-export const countsRebates = (allocation) => !allocation?.unregistered
+const IMPORTED_GROUP = /^import-/
 
-/** The allocation rows that attribute rebate days. */
-export const rebateEligibleAllocations = (allocations = []) => (allocations || []).filter(countsRebates)
+/** Did Admin / Dining Office add this rebate (not the student)? Workbook imports count as office. */
+export const isOfficeRebate = (rebate) => Boolean(rebate?.createdBy) || IMPORTED_GROUP.test(String(rebate?.requestGroupId || ""))
+
+/** Mongo match for office-added rebates (same rule as isOfficeRebate). */
+export const OFFICE_REBATE_MATCH = { $or: [{ createdBy: { $ne: null } }, { requestGroupId: { $regex: "^import-" } }] }
+
+/**
+ * Does this allocation row attribute rebate days? Registered rows count every
+ * rebate. An `unregistered` row counts only office-added rebates, so without a
+ * rebate it answers false ("not the student's own rebates").
+ */
+export const countsRebates = (allocation, rebate) => !allocation?.unregistered || (rebate !== undefined && isOfficeRebate(rebate))
+
+/** The allocation rows that attribute every rebate (registered). */
+export const rebateEligibleAllocations = (allocations = []) => (allocations || []).filter((row) => countsRebates(row))
+
+/** The rows that attribute only office-added rebates (unregistered). */
+export const officeOnlyAllocations = (allocations = []) => (allocations || []).filter((row) => !countsRebates(row))
+
+/** A scope for these allocation rows over [fromKey, toKey]: every rebate of registered students, office rebates of unregistered ones. */
+export const rosterScope = (allocations = [], fromKey, toKey) => ({
+  studentUserIds: rebateEligibleAllocations(allocations).map((row) => row.studentUserId),
+  officeStudentUserIds: officeOnlyAllocations(allocations).map((row) => row.studentUserId),
+  fromKey,
+  toKey,
+})
 
 /**
  * Mongo filter matching rebates of the scopes' students that touch the scopes'
@@ -30,16 +56,30 @@ export const rebateEligibleAllocations = (allocations = []) => (allocations || [
  * Returns null when no scope has students (callers skip the query).
  */
 export const rebateScopeFilter = (scopes = [], { status } = {}) => {
+  const ids = (list) => [...new Set(list.map(String))].map(toObjectId)
   const clauses = scopes
-    .filter((scope) => scope?.studentUserIds?.length && scope.fromKey && scope.toKey && scope.fromKey <= scope.toKey)
-    .map((scope) => ({
-      studentUserId: { $in: [...new Set(scope.studentUserIds.map(String))].map(toObjectId) },
-      dateKeys: { $elemMatch: { $gte: scope.fromKey, $lte: scope.toKey } },
-    }))
+    .filter((scope) => scope && scope.fromKey && scope.toKey && scope.fromKey <= scope.toKey)
+    .flatMap((scope) => {
+      const days = { $elemMatch: { $gte: scope.fromKey, $lte: scope.toKey } }
+      return [
+        ...(scope.studentUserIds?.length ? [{ studentUserId: { $in: ids(scope.studentUserIds) }, dateKeys: days }] : []),
+        ...(scope.officeStudentUserIds?.length ? [{ studentUserId: { $in: ids(scope.officeStudentUserIds) }, dateKeys: days, ...OFFICE_REBATE_MATCH }] : []),
+      ]
+    })
   if (!clauses.length) return null
   const filter = clauses.length === 1 ? clauses[0] : { $or: clauses }
   if (status) filter.status = Array.isArray(status) ? { $in: status } : status
   return filter
+}
+
+/** Predicate: does this rebate belong to the scope's students (office-only students need an office rebate)? Ignores days. */
+export const scopeHasRebate = (scope) => {
+  const all = new Set((scope?.studentUserIds || []).map(String))
+  const office = new Set((scope?.officeStudentUserIds || []).map(String))
+  return (rebate) => {
+    const id = String(rebate?.studentUserId?._id || rebate?.studentUserId)
+    return all.has(id) || (office.has(id) && isOfficeRebate(rebate))
+  }
 }
 
 /** The rebate's day keys that fall inside [fromKey, toKey]. */
@@ -69,14 +109,16 @@ export const periodKeyRange = (period, keyOf = utcDayKey) => ({ fromKey: keyOf(p
  * One scope per period from allocation rows ({ periodId, studentUserId, unregistered }):
  * the period's students and its day keys, optionally narrowed to [from, to].
  * Each scope also carries `periodId` for the caller's bucketing. Unregistered
- * rows are skipped (they attribute no rebate days).
+ * rows go to `officeStudentUserIds` (only office-added rebates count).
  */
 export const allocationScopes = (periods = [], allocations = [], { keyOf, from, to } = {}) => {
   const studentsByPeriod = new Map()
-  for (const allocation of rebateEligibleAllocations(allocations)) {
+  const officeByPeriod = new Map()
+  for (const allocation of allocations || []) {
     const periodId = String(allocation.periodId?._id || allocation.periodId)
-    if (!studentsByPeriod.has(periodId)) studentsByPeriod.set(periodId, [])
-    studentsByPeriod.get(periodId).push(allocation.studentUserId)
+    const bucket = countsRebates(allocation) ? studentsByPeriod : officeByPeriod
+    if (!bucket.has(periodId)) bucket.set(periodId, [])
+    bucket.get(periodId).push(allocation.studentUserId)
   }
   return periods.map((period) => {
     const periodId = String(period._id || period.id)
@@ -84,10 +126,11 @@ export const allocationScopes = (periods = [], allocations = [], { keyOf, from, 
     return {
       periodId,
       studentUserIds: studentsByPeriod.get(periodId) || [],
+      officeStudentUserIds: officeByPeriod.get(periodId) || [],
       fromKey: from && from > range.fromKey ? from : range.fromKey,
       toKey: to && to < range.toKey ? to : range.toKey,
     }
   })
 }
 
-export default { countsRebates, rebateEligibleAllocations, rebateScopeFilter, keysInRange, clipRebate, periodKeyRange, allocationScopes }
+export default { isOfficeRebate, OFFICE_REBATE_MATCH, countsRebates, rebateEligibleAllocations, officeOnlyAllocations, rosterScope, rebateScopeFilter, scopeHasRebate, keysInRange, clipRebate, periodKeyRange, allocationScopes }
