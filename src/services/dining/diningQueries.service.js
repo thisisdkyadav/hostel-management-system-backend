@@ -314,6 +314,22 @@ export const diningQueries = {
     ]).allowDiskUse(true)
   },
 
+  /** Days with at least one verified meal, per student: [{ studentUserId, periodId, date }]. */
+  async aggregateEatenDays(periodIds, studentUserIds, timezone) {
+    if (!periodIds?.length || !studentUserIds?.length) return []
+    return DiningMealVerification.aggregate([
+      { $match: { periodId: { $in: periodIds }, studentUserId: { $in: studentUserIds }, status: "verified" } },
+      { $group: {
+        _id: {
+          studentUserId: "$studentUserId",
+          periodId: "$periodId",
+          date: { $dateToString: { date: "$scannedAt", format: "%Y-%m-%d", timezone } },
+        },
+      } },
+      { $project: { _id: 0, studentUserId: "$_id.studentUserId", periodId: "$_id.periodId", date: "$_id.date" } },
+    ]).allowDiskUse(true)
+  },
+
   /** Count of non-verified scan attempts in one period. */
   async countCycleIssues(periodId) {
     return DiningMealVerification.countDocuments({ periodId, status: { $ne: "verified" } })

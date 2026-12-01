@@ -117,6 +117,41 @@ describe("computeAllocationBill", () => {
     expect(bill).toMatchObject({ fromKey: "2026-09-11", toKey: "2026-09-14", days: 4, amount: 500 })
   })
 
+  it("normal students pay the caterer for every payable day", () => {
+    const bill = computeAllocationBill({ period, allocation: allocation(), rebateTypeByDay: rebates([["2026-09-02", "short-term"]]), today: "2026-09-10" })
+    expect(bill.catererPay.basis).toBe("all")
+    expect(bill).toMatchObject({ payableDays: 29, amount: 3625, catererDays: 29, catererAmount: 3625 })
+    expect(bill.toDate).toMatchObject({ catererDays: 9, catererAmount: 1125 })
+  })
+
+  it("auto-allocated: student billed every day, caterer paid only for days with a meal", () => {
+    const eatenDays = new Set(["2026-09-03", "2026-09-04", "2026-09-12", "2026-10-01"])
+    const bill = computeAllocationBill({
+      period,
+      allocation: allocation({ unregistered: true, catererId: B, catererSince: "2026-09-11", catererHistory: [{ catererId: A, startDay: null, endDay: "2026-09-10" }] }),
+      eatenDays,
+      today: "2026-09-05",
+    })
+    expect(bill.catererPay.basis).toBe("eaten")
+    expect(bill).toMatchObject({ payableDays: 30, amount: 3750, eatenDays: 3, catererDays: 3, catererAmount: 375 })
+    expect(bill.byCaterer.map(({ catererId, catererDays, toDate }) => ({ catererId, catererDays, toDateDays: toDate.catererDays }))).toEqual([
+      { catererId: A, catererDays: 2, toDateDays: 2 },
+      { catererId: B, catererDays: 1, toDateDays: 0 },
+    ])
+  })
+
+  it("late card pays the caterer from its day; no card pays nothing", () => {
+    const late = computeAllocationBill({
+      period,
+      allocation: allocation({ catererPay: { basis: "from-day", fromDay: "2026-09-21" } }),
+      rebateTypeByDay: rebates([["2026-09-25", "short-term"], ["2026-09-05", "short-term"]]),
+      today: "2026-09-30",
+    })
+    expect(late).toMatchObject({ payableDays: 28, amount: 3500, rebateDays: 2, catererDays: 9, catererAmount: 1125 })
+    const none = computeAllocationBill({ period, allocation: allocation({ catererPay: { basis: "none" } }), today: "2026-09-30" })
+    expect(none).toMatchObject({ amount: 3750, catererDays: 0, catererAmount: 0 })
+  })
+
   it("sums bills and reads funds (legacy pot = institute)", () => {
     const one = computeAllocationBill({ period, allocation: allocation(), today: "2026-09-15" })
     const two = computeAllocationBill({ period, allocation: allocation({ endDay: "2026-09-05" }), today: "2026-09-15" })

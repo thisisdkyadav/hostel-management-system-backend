@@ -95,7 +95,7 @@ export const allocationQueries = {
     const filter = { periodId: { $in: periodIds } }
     if (studentUserIds) filter.studentUserId = { $in: studentUserIds }
     return DiningAllocation.find(filter)
-      .select("periodId studentUserId studentProfileId rollNumber catererId unregistered catererSince catererHistory endDay endedAt selectedAt")
+      .select("periodId studentUserId studentProfileId rollNumber catererId unregistered catererSince catererHistory endDay endedAt selectedAt catererPay")
       .lean()
   },
 

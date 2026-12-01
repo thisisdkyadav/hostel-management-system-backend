@@ -25,7 +25,7 @@ export const AUTHZ_CONSTRAINT_TYPES = {
   ANY: "any",
 }
 
-export const AUTHZ_CATALOG_VERSION = 29
+export const AUTHZ_CATALOG_VERSION = 30
 export const AUTHZ_DEFAULT_POLICY = AUTHZ_EFFECT.ALLOW
 
 const route = (key, label, paths = []) => ({ key, label, paths })
@@ -229,6 +229,7 @@ export const AUTHZ_ROUTE_DEFINITIONS = [
   route("route.caterer.mealRecords", "Caterer Meal Records", ["/caterer/meal-records"]),
   route("route.caterer.rebates", "Caterer Rebates", ["/caterer/rebates"]),
   route("route.caterer.menu", "Caterer Menu", ["/caterer/menu"]),
+  route("route.caterer.bills", "Caterer Bills", ["/caterer/bills"]),
 
   // Dining — Office sub-role
   route("route.diningOffice.dashboard", "Dining Office Dashboard", ["/dining-office"]),

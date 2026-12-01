@@ -2,7 +2,7 @@ import express from "express"
 import { authenticate } from "../../../../middlewares/auth.middleware.js"
 import { authorizeRoles } from "../../../../middlewares/authorize.middleware.js"
 import { requireRouteAccess } from "../../../../middlewares/authz.middleware.js"
-import { mealRecordOptions, mealRecordOverview, mealRecords, menu, rebateOverview, rebateDay, rebates } from "./dining-caterer.controller.js"
+import { catererBill, mealRecordOptions, mealRecordOverview, mealRecords, menu, rebateOverview, rebateDay, rebates } from "./dining-caterer.controller.js"
 
 const catererOnly = (req, res, next) => {
   if (req.user?.subRole !== "Caterer") {
@@ -25,6 +25,9 @@ router.get("/rebates/overview", rebateAccess, rebateOverview)
 router.get("/rebates/day", rebateAccess, rebateDay)
 router.get("/rebates", rebateAccess, rebates)
 router.get("/menu", menuAccess, menu)
+const billAccess = requireRouteAccess("route.caterer.bills")
+router.get("/bills/options", billAccess, mealRecordOptions)
+router.get("/bills", billAccess, catererBill)
 export default router
 
 /** /api/v1/caterer: the caterer's own menu (same as /dining-caterer/menu). */

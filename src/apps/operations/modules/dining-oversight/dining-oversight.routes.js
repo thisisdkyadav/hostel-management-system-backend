@@ -2,7 +2,7 @@ import express from "express"
 import { authenticate } from "../../../../middlewares/auth.middleware.js"
 import { authorizeRoles } from "../../../../middlewares/authorize.middleware.js"
 import { requireRouteAccess } from "../../../../middlewares/authz.middleware.js"
-import { dailyReport, manualCheckIn, mealFeed, mealPulse, mealRecordOptions, mealRecordOverview, mealRecords } from "../dining-caterer/dining-caterer.controller.js"
+import { catererBill, dailyReport, manualCheckIn, mealFeed, mealPulse, mealRecordOptions, mealRecordOverview, mealRecords } from "../dining-caterer/dining-caterer.controller.js"
 
 /**
  * The caterer meal-record views across every caterer, for Admin and the Dining
@@ -27,4 +27,5 @@ router.get("/meal-records", mealRecords)
 router.get("/feed", mealFeed)
 router.post("/manual", manualCheckIn)
 router.get("/daily-report", dailyReport)
+router.get("/bills", catererBill)
 export default router

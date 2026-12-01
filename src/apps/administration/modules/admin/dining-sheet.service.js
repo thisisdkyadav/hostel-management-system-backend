@@ -41,7 +41,12 @@ const tally = (bill) => ({
   rebateDays: bill.rebateDays,
   payableDays: bill.payableDays,
   amount: bill.amount,
+  eatenDays: bill.eatenDays,
+  catererDays: bill.catererDays,
+  catererAmount: bill.catererAmount,
 });
+const FIELDS = ['days', 'longDays', 'shortDays', 'rebateDays', 'payableDays', 'amount', 'eatenDays', 'catererDays', 'catererAmount'];
+const zeroTally = () => Object.fromEntries(FIELDS.map((field) => [field, 0]));
 
 export const getDiningSheet = async (semesterId) => {
   if (!mongoose.Types.ObjectId.isValid(semesterId)) return badRequest('Invalid semester');
@@ -93,6 +98,7 @@ export const getDiningSheet = async (semesterId) => {
         catererId: idOf(allocation.catererId),
         caterer: catererName.get(idOf(allocation.catererId)) || 'Caterer',
         unregistered: Boolean(allocation.unregistered),
+        catererPay: bill.catererPay,
         stoppedAfter: allocation.endDay || null,
         movedMidPeriod: (allocation.catererHistory || []).length > 0,
         partial: listed ? { startDay: listed.startDay || null, endDay: listed.endDay || null } : null,
@@ -122,18 +128,18 @@ export const getDiningSheet = async (semesterId) => {
     || String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, { numeric: true }));
 
   // Per period and caterer: student bill vs caterer bill totals.
-  const totals = Object.fromEntries(periods.map((period) => [period.id, { students: 0, ...tally({ days: 0, longDays: 0, shortDays: 0, rebateDays: 0, payableDays: 0, amount: 0 }), byCaterer: {} }]));
+  const totals = Object.fromEntries(periods.map((period) => [period.id, { students: 0, ...zeroTally(), byCaterer: {} }]));
   rows.forEach((row) => {
     Object.entries(row.periods).forEach(([periodId, entry]) => {
       const total = totals[periodId];
       if (!total) return;
       total.students += 1;
-      ['days', 'longDays', 'shortDays', 'rebateDays', 'payableDays', 'amount'].forEach((field) => { total[field] = round2(total[field] + entry[field]); });
+      FIELDS.forEach((field) => { total[field] = round2(total[field] + entry[field]); });
       Object.entries(entry.byCaterer).forEach(([catererId, part]) => {
-        if (!total.byCaterer[catererId]) total.byCaterer[catererId] = { students: 0, days: 0, longDays: 0, shortDays: 0, rebateDays: 0, payableDays: 0, amount: 0 };
+        if (!total.byCaterer[catererId]) total.byCaterer[catererId] = { students: 0, ...zeroTally() };
         const slot = total.byCaterer[catererId];
         slot.students += 1;
-        ['days', 'longDays', 'shortDays', 'rebateDays', 'payableDays', 'amount'].forEach((field) => { slot[field] = round2(slot[field] + part[field]); });
+        FIELDS.forEach((field) => { slot[field] = round2(slot[field] + part[field]); });
       });
     });
   });

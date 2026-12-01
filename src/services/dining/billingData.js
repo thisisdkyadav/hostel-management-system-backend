@@ -10,7 +10,7 @@ import { diningQueries } from "./diningQueries.service.js"
 import { allocationQueries } from "./allocationQueries.service.js"
 import { billingQueries } from "./billingQueries.service.js"
 import { periodRange, todayKey } from "./allocationDays.js"
-import { accountFunds, computeAllocationBill, sumBills } from "./billingEngine.js"
+import { accountFunds, catererPayBasis, computeAllocationBill, sumBills } from "./billingEngine.js"
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100
 const idOf = (value) => String(value?._id || value || "")
@@ -49,6 +49,27 @@ export const loadApprovedRebateDays = async (studentUserIds = [], fromKey, toKey
   return result
 }
 
+const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata"
+const TIMEZONE = runtimeZone === "Asia/Calcutta" ? "Asia/Kolkata" : runtimeZone
+
+/**
+ * Days with at least one verified meal for the allocations paid by 'eaten':
+ * Map("periodId|studentUserId" -> Set(dayKey)).
+ */
+export const loadEatenDays = async (allocations = []) => {
+  const result = new Map()
+  const rows = allocations.filter((row) => catererPayBasis(row).basis === "eaten")
+  if (!rows.length) return result
+  const periodIds = [...new Set(rows.map((row) => idOf(row.periodId)))].map(toObjectId)
+  const userIds = [...new Set(rows.map((row) => idOf(row.studentUserId)))].map(toObjectId)
+  for (const day of await diningQueries.aggregateEatenDays(periodIds, userIds, TIMEZONE)) {
+    const key = `${idOf(day.periodId)}|${idOf(day.studentUserId)}`
+    if (!result.has(key)) result.set(key, new Set())
+    result.get(key).add(day.date)
+  }
+  return result
+}
+
 /** The overall day range of several periods. */
 const spanOf = (periods) => {
   const ranges = periods.map(periodRange).filter((range) => range.fromKey && range.toKey)
@@ -67,13 +88,22 @@ export const computeBills = async (periods = [], { allocations = null, studentUs
   if (!periods.length) return []
   const rows = allocations || (await allocationQueries.findBillingAllocations(periods.map((period) => period._id), { studentUserIds }))
   const span = spanOf(periods)
-  const rebateDays = await loadApprovedRebateDays(rows.map((row) => row.studentUserId), span.fromKey, span.toKey)
+  const [rebateDays, eatenDays] = await Promise.all([
+    loadApprovedRebateDays(rows.map((row) => row.studentUserId), span.fromKey, span.toKey),
+    loadEatenDays(rows),
+  ])
   const periodById = new Map(periods.map((period) => [idOf(period), period]))
   return rows
     .map((allocation) => {
       const period = periodById.get(idOf(allocation.periodId))
       if (!period) return null
-      const bill = computeAllocationBill({ period, allocation, rebateTypeByDay: rebateDays.get(idOf(allocation.studentUserId)), today })
+      const bill = computeAllocationBill({
+        period,
+        allocation,
+        rebateTypeByDay: rebateDays.get(idOf(allocation.studentUserId)),
+        eatenDays: eatenDays.get(`${idOf(allocation.periodId)}|${idOf(allocation.studentUserId)}`),
+        today,
+      })
       return { allocation, period, bill }
     })
     .filter(Boolean)
@@ -129,4 +159,4 @@ export const loadSemesterLedger = async (semester, { studentUserIds = null, toda
   return { semester, periods, students }
 }
 
-export default { findSemesterPeriods, loadApprovedRebateDays, computeBills, loadSemesterLedger }
+export default { findSemesterPeriods, loadApprovedRebateDays, loadEatenDays, computeBills, loadSemesterLedger }
