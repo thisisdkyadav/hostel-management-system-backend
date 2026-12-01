@@ -6,10 +6,11 @@
  * their mess card ("Late Cards" = days without a card) and nothing at all for
  * "No Card Taken" students. Student bills are unchanged; only the caterer's
  * pay changes, through allocation.catererPay:
- *   late card -> { basis: "from-day", fromDay: stay start + late days }
+ *   late card -> { basis: "from-day", fromDay: first served day + late days }
  *   no card   -> { basis: "none" }
  * A No Card student with no allocation in the period gets one with Surinder
  * Arora (registered, so their rebates still count).
+ * The card day = the first day the student is served + the late days.
  *
  * Input: JSON { entries: [{ period: "Autumn N", roll, email, kind: "late"|"nocard", late, block, wbDays }] }
  * (from artifacts/dining-data-issues-2026-12-01/source/prep_pay.py).
@@ -23,7 +24,7 @@ import mongoose from "mongoose"
 
 import connectDatabase from "../src/config/database.config.js"
 import { Caterer, DiningAllocation, DiningPeriod, StudentProfile, User } from "../src/models/index.js"
-import { addDaysKey, listKeys, studentRange } from "../src/services/dining/allocationDays.js"
+import { addDaysKey, allocationSegments, listKeys } from "../src/services/dining/allocationDays.js"
 
 const args = process.argv.slice(2)
 const APPLY = args.includes("--apply")
@@ -38,6 +39,8 @@ const PERIODS = {
   "Autumn 3": { start: "2026-10-01", end: "2026-10-31", label: "1 – 31 Oct" },
 }
 const BLOCKS = { Arora: /arora/i, Foodsutra: /food\s*sutra/i, Sheela: /sheela/i }
+// The days the student is served (own dates, clipped to the caterer's days).
+const servedDays = (period, allocation) => allocationSegments(period, allocation).flatMap((segment) => listKeys(segment.fromKey, segment.toKey))
 const toDay = (key) => new Date(`${key}T00:00:00.000Z`)
 const csvCell = (value) => {
   const text = String(value ?? "")
@@ -104,8 +107,8 @@ const run = async () => {
         })
         count("nocard: new allocation with Surinder Arora")
         const days = Number(entry.wbDays || 0)
-        const full = listKeys(spec.start, spec.end).length
-        if (days && days !== full) note(entry, `Workbook bills ${days} days, the new allocation covers the whole period (${full}); set own dates if needed`)
+        const served = servedDays(spec.period, inserts[inserts.length - 1]).length
+        if (days && days !== served) note(entry, `Workbook ${days} days, the new allocation is served ${served} days; set own dates if needed`)
       }
       continue
     }
@@ -116,11 +119,10 @@ const run = async () => {
     if (want && String(want._id) !== String(allocation.catererId)) {
       note(entry, `Workbook caterer ${entry.block}, SMS caterer differs - caterer pay set on the SMS allocation`)
     }
-    const stay = studentRange(spec.period, allocation)
-    if (!stay) { count("late: no stay days"); note(entry, "No days in the mess in SMS - not imported"); continue }
-    const smsDays = listKeys(stay.fromKey, stay.toKey).length
-    if (entry.wbDays && Number(entry.wbDays) !== smsDays) note(entry, `Workbook ${entry.wbDays} days, SMS ${smsDays} days; card day counted from the SMS start (${stay.fromKey})`)
-    const fromDay = addDaysKey(stay.fromKey, Number(entry.late))
+    const served = servedDays(spec.period, allocation)
+    if (!served.length) { count("late: no stay days"); note(entry, "No days in the mess in SMS - not imported"); continue }
+    if (entry.wbDays && Number(entry.wbDays) !== served.length) note(entry, `Workbook ${entry.wbDays} days, SMS ${served.length} days; card day counted from the first SMS day (${served[0]})`)
+    const fromDay = addDaysKey(served[0], Number(entry.late))
     const catererPay = { basis: "from-day", fromDay, note: `Card taken late: ${entry.late} days without a card (Autumn 2026 workbook)` }
     if (allocation.catererPay?.basis === "from-day" && allocation.catererPay.fromDay === fromDay) { count("late: already set"); continue }
     updates.push({ _id: allocation._id, catererPay })
