@@ -30,6 +30,9 @@ export * from './attendance/index.js'
 // Expenditure Models (Student Affairs)
 export * from './expenditure/index.js'
 
+// Student Affairs forms
+export * from './form/index.js'
+
 // Scanner Models (FaceScanner, ScannerAccount, ApiClient)
 export * from './scanner/index.js'
 export * from './iclock/index.js'

@@ -25,7 +25,7 @@ export const AUTHZ_CONSTRAINT_TYPES = {
   ANY: "any",
 }
 
-export const AUTHZ_CATALOG_VERSION = 30
+export const AUTHZ_CATALOG_VERSION = 31
 export const AUTHZ_DEFAULT_POLICY = AUTHZ_EFFECT.ALLOW
 
 const route = (key, label, paths = []) => ({ key, label, paths })
@@ -95,6 +95,7 @@ export const AUTHZ_ROUTE_DEFINITIONS = [
   route("route.admin.megaEvents", "Mega Events", ["/admin/mega-events"]),
   route("route.admin.overallBestPerformer", "Overall Best Performer", ["/admin/overall-best-performer"]),
   route("route.admin.expenditure", "Student Affairs Expenditure", ["/admin/expenditure"]),
+  route("route.admin.forms", "Student Affairs Forms", ["/admin/forms", "/admin/forms/:formId"]),
   route("route.admin.elections", "Admin Elections", ["/admin/elections"]),
   route("route.admin.updatePassword", "Update Password", ["/admin/update-password"]),
   route("route.admin.settings", "Settings", ["/admin/settings"]),
@@ -203,6 +204,7 @@ export const AUTHZ_ROUTE_DEFINITIONS = [
   route("route.student.dining", "Student Dining", ["/student/dining"]),
   route("route.student.overallBestPerformer", "Student Overall Best Performer", ["/student/overall-best-performer"]),
   route("route.student.elections", "Student Elections", ["/student/elections"]),
+  route("route.student.forms", "Student Forms", ["/student/forms", "/student/forms/:formId"]),
   route("route.student.profile", "Student Profile", ["/student/profile"]),
   route("route.student.media", "Student Media"),
 

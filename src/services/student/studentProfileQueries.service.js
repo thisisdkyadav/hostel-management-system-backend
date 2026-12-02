@@ -27,6 +27,25 @@ export const studentProfileQueries = {
       .lean()
   },
 
+  /**
+   * Profiles for Student Affairs forms (audience checks + submitter snapshot):
+   * identity, taxonomy, status and current hostel/room, LEAN.
+   */
+  async findFormAudienceProfiles(filter = {}) {
+    return StudentProfile.find(filter)
+      .select("userId rollNumber department degree batch gender status currentRoomAllocation")
+      .populate("userId", "name email")
+      .populate({
+        path: "currentRoomAllocation",
+        select: "hostelId roomId bedNumber",
+        populate: [
+          { path: "hostelId", select: "name type" },
+          { path: "roomId", select: "roomNumber unitId", populate: { path: "unitId", select: "unitNumber" } },
+        ],
+      })
+      .lean()
+  },
+
   /** Batch identity + current hostel/room enrichment for caterer rosters. */
   async findDiningStudentDetailsByUserIds(userIds) {
     return StudentProfile.find({ userId: { $in: userIds } })
