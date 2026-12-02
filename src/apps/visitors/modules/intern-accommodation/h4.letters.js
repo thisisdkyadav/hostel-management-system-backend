@@ -375,7 +375,7 @@ export const facultyApprovalLetter = (requests, { link, creatorName }) => {
     `<h2>${many ? `${requests.length} accommodation requests need your approval` : "An accommodation request needs your approval"}</h2>`,
     p(`Dear ${esc(first.h4.facultyName || "Faculty")},`),
     p(
-      `${esc(creatorName || "The office")} has requested hostel accommodation for ${many ? `${requests.length} students` : "a student"} under your supervision. The request goes to the Chief Warden Office only after you approve it, and the ${many ? "students are" : "student is"} informed only then.`,
+      `${esc(creatorName || "The office")} has requested hostel accommodation for ${many ? `${requests.length} students` : "a student"} under your supervision. The request goes to the Chief Warden Office only after you approve it${requests.some((r) => !r.h4.studentLetter?.key) ? `, and the ${many ? "students are" : "student is"} informed only then` : ""}.`,
     ),
     `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;margin:8px 0 20px;font-size:14px;">${rows.join("")}</table>`,
     button(link, "Review and approve"),

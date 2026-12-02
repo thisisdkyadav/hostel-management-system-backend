@@ -65,16 +65,17 @@ export const h4FacultyLink = {
         stay: { fromDate: r.stay.fromDate, toDate: r.stay.toDate, purpose: r.stay.purpose },
         nights: r.nights,
         mess: r.h4.mess,
+        studentEmailed: !!r.h4.studentLetter?.key,
       })),
     })
   },
-  // action "approve" moves each request on to CW Office exactly as a faculty
-  // recommendation in the portal does; "send_back" returns it to the office.
+  // Same three decisions as the faculty's portal: approve (→ CW Office),
+  // request modification (back to the office), reject (closes the request).
   async decide(access, body = {}) {
-    const action = body.action
-    if (!["approve", "send_back"].includes(action)) return badRequest("Choose approve or send back")
+    const action = body.action === "send_back" ? "request_modification" : body.action
+    if (!["approve", "request_modification", "reject"].includes(action)) return badRequest("Choose a valid decision")
     const reason = clean(body.reason, 1000)
-    if (action === "send_back" && !reason) return badRequest("Enter a reason for sending it back")
+    if (action !== "approve" && !reason) return badRequest("Enter a reason")
     const picked = Array.isArray(body.requests) ? body.requests.filter((x) => access.ids.includes(String(x?.id))) : []
     if (!picked.length) return badRequest("Select at least one request")
     const faculty = await userQueries.findUserById(access.facultyUserId, { select: "name email role academicCategory", lean: true })
@@ -102,9 +103,9 @@ export const h4FacultyLink = {
             r.currentStage = "office"
             audit(r, actor, "Faculty recommended (approved from the email link)", S.PENDING_CWO_CAPACITY)
           } else {
-            approve(r, actor, "faculty", "request_modification", reason)
+            approve(r, actor, "faculty", action, reason)
             r.currentStage = null
-            audit(r, actor, reason, S.RETURNED_TO_STUDENT)
+            audit(r, actor, reason, action === "reject" ? S.REJECTED : S.RETURNED_TO_STUDENT)
           }
         },
         { digest },
@@ -116,7 +117,7 @@ export const h4FacultyLink = {
     if (digest && done.length)
       await owner.queueH4Digest(
         done.map((r) => r.id),
-        `${faculty.name} ${action === "approve" ? "recommended" : "sent back"} ${done.length} requests`,
+        `${faculty.name} ${{ approve: "recommended", request_modification: "returned for changes", reject: "rejected" }[action]} ${done.length} requests`,
       )
     return success({ results })
   },
