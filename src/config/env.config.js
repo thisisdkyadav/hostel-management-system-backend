@@ -65,7 +65,7 @@ export const env = {
   // Redis
   REDIS_URL: process.env.REDIS_URL || "redis://localhost:6379",
   REDIS_SESSION_PREFIX: process.env.REDIS_SESSION_PREFIX || "sess:",
-  SESSION_TTL_SECONDS: parseInt(process.env.SESSION_TTL_SECONDS, 10) || 7 * 24 * 60 * 60,
+  SESSION_TTL_SECONDS: parseInt(process.env.SESSION_TTL_SECONDS, 10) || 24 * 60 * 60,
 
   // Auth
   SESSION_SECRET: process.env.SESSION_SECRET,
