@@ -87,6 +87,9 @@ export const H4DetailsSchema = new mongoose.Schema(
     // Last letter emailed to the student (see h4.letters.js studentLetterKind);
     // the student is written to again only when the key changes.
     studentLetter: { key: str, sentAt: { type: Date, default: null } },
+    // Last approval email sent to the faculty for an office-made request; one
+    // per submission (see h4.notifications.js facultyApprovalKey).
+    facultyLetter: { key: str, sentAt: { type: Date, default: null } },
   },
   { _id: false },
 )

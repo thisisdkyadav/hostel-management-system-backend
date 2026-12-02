@@ -55,6 +55,12 @@ export const accommodationOwner = {
   async clearH4StudentLetter(requestId) {
     return AccommodationRequest.updateOne({ _id: requestId, typeKey: "intern" }, { $set: { "h4.studentLetter.key": "" } })
   },
+  async setH4FacultyLetter(requestId, key) {
+    return AccommodationRequest.updateOne({ _id: requestId, typeKey: "intern" }, { $set: { "h4.facultyLetter": { key, sentAt: new Date() } } })
+  },
+  async clearH4FacultyLetter(requestId) {
+    return AccommodationRequest.updateOne({ _id: requestId, typeKey: "intern" }, { $set: { "h4.facultyLetter.key": "" } })
+  },
   async createBatch(data, { session } = {}) {
     const batch = new AccommodationBatch(data)
     await batch.save({ session })

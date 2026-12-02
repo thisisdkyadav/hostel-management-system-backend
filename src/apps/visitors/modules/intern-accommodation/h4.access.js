@@ -8,11 +8,12 @@ import {
 import { storageClient } from "../../../../services/storage/storage.client.js"
 import { fileAccessService } from "../../../../services/storage/file-access.service.js"
 import { hostelQueries } from "../../../../services/hostel/hostelQueries.service.js"
-import { H4_TOKEN_TYPE, h4Notifications } from "./h4.notifications.js"
+import { userQueries } from "../../../../services/user/userQueries.service.js"
+import { H4_TOKEN_TYPE, h4Notifications, awaitingFaculty } from "./h4.notifications.js"
 import { h4Service } from "./h4.service.js"
 import { getAccommodationConfig } from "../accommodation/accommodation.quote.js"
 import { getH4Config, h4PaymentQr } from "./h4.config.js"
-import { S, validId, isCreator, isFaculty, isOffice, isAccounts, freshUser, mutate, audit } from "./h4.helpers.js"
+import { S, validId, isCreator, isFaculty, isOffice, isAccounts, freshUser, mutate, audit, approve, clean, academicCategory, institutional } from "./h4.helpers.js"
 
 export const resolveAccess = async (raw) => {
   if (typeof raw !== "string" || raw.length > 128) return null
@@ -23,6 +24,102 @@ export const resolveAccess = async (raw) => {
   if (!r || [S.DRAFT, S.REJECTED, S.CANCELLED].includes(r.status) || !r.allotment?.hostelId) return null
   if (r.applicantEmail !== token.recipientEmail) return null
   return { request: r, user: { external: "intern", email: r.applicantEmail }, expiresAt: token.expiresAt }
+}
+// Faculty approval link (office-made requests). The link names the faculty
+// and the requests it was sent for; each request is checked again on use, so
+// a request moved to another faculty or already decided is simply shown as done.
+export const resolveFacultyAccess = async (raw) => {
+  if (typeof raw !== "string" || raw.length > 128) return null
+  const token = await findActionLinkTokenByRawToken(raw, { type: H4_TOKEN_TYPE })
+  if (!token || isActionLinkTokenExpired(token) || token.payload?.purpose !== "faculty") return null
+  const ids = (token.payload.requestIds || []).filter(validId)
+  if (!ids.length || !validId(token.payload.facultyUserId)) return null
+  return { facultyUserId: String(token.payload.facultyUserId), email: token.recipientEmail, ids, expiresAt: token.expiresAt }
+}
+const facultyOwns = (r, access) =>
+  String(r.h4.facultyUserId) === access.facultyUserId &&
+  String(r.h4.facultyEmail || "").toLowerCase() === String(access.email || "").toLowerCase()
+export const h4FacultyLink = {
+  async view(access) {
+    const rows = await queries.listH4({ _id: { $in: access.ids } }, { limit: access.ids.length })
+    const mine = rows.filter((r) => facultyOwns(r, access))
+    if (!mine.length) return notFound("These requests are no longer assigned to you")
+    const order = new Map(access.ids.map((id, i) => [id, i]))
+    mine.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)))
+    return success({
+      facultyName: mine[0].h4.facultyName,
+      creatorName: mine[0].h4.creatorName,
+      expiresAt: access.expiresAt,
+      requests: mine.map((r) => ({
+        _id: r._id,
+        revision: r.h4.revision,
+        pending: awaitingFaculty(r),
+        status: r.status,
+        applicantName: r.applicantName,
+        applicantEmail: r.applicantEmail,
+        gender: r.h4.gender,
+        category: r.h4.category,
+        institute: r.h4.institute,
+        course: r.h4.course,
+        department: r.h4.department,
+        stay: { fromDate: r.stay.fromDate, toDate: r.stay.toDate, purpose: r.stay.purpose },
+        nights: r.nights,
+        mess: r.h4.mess,
+      })),
+    })
+  },
+  // action "approve" moves each request on to CW Office exactly as a faculty
+  // recommendation in the portal does; "send_back" returns it to the office.
+  async decide(access, body = {}) {
+    const action = body.action
+    if (!["approve", "send_back"].includes(action)) return badRequest("Choose approve or send back")
+    const reason = clean(body.reason, 1000)
+    if (action === "send_back" && !reason) return badRequest("Enter a reason for sending it back")
+    const picked = Array.isArray(body.requests) ? body.requests.filter((x) => access.ids.includes(String(x?.id))) : []
+    if (!picked.length) return badRequest("Select at least one request")
+    const faculty = await userQueries.findUserById(access.facultyUserId, { select: "name email role academicCategory", lean: true })
+    if (
+      !faculty ||
+      faculty.role !== "Academics" ||
+      academicCategory(faculty) !== "personal" ||
+      !institutional(faculty.email) ||
+      String(faculty.email).toLowerCase() !== String(access.email).toLowerCase()
+    )
+      return forbidden("This approval link is no longer valid for your account")
+    const actor = { external: "faculty", _id: faculty._id, email: faculty.email }
+    const digest = picked.length > 1
+    const results = []
+    for (const row of picked) {
+      const result = await mutate(
+        String(row.id),
+        { revision: row.revision },
+        actor,
+        (r) => {
+          if (!facultyOwns(r, access)) return forbidden("This request is no longer assigned to you")
+          if (!awaitingFaculty(r)) return badRequest("This request no longer needs your approval")
+          if (action === "approve") {
+            approve(r, actor, "faculty", "recommend", reason || "Approved from the email link")
+            r.currentStage = "office"
+            audit(r, actor, "Faculty recommended (approved from the email link)", S.PENDING_CWO_CAPACITY)
+          } else {
+            approve(r, actor, "faculty", "request_modification", reason)
+            r.currentStage = null
+            audit(r, actor, reason, S.RETURNED_TO_STUDENT)
+          }
+        },
+        { digest },
+      )
+      if (result.success) await h4Notifications.handoff(result.data, { digest })
+      results.push({ id: String(row.id), success: result.success, message: result.message || (result.success ? "Saved" : "Failed") })
+    }
+    const done = results.filter((r) => r.success)
+    if (digest && done.length)
+      await owner.queueH4Digest(
+        done.map((r) => r.id),
+        `${faculty.name} ${action === "approve" ? "recommended" : "sent back"} ${done.length} requests`,
+      )
+    return success({ results })
+  },
 }
 export const h4Access = {
   async response(result, access) {
@@ -165,6 +262,7 @@ export const h4Access = {
     if (body.rotate === true) await h4Notifications.invalidateAccess(id)
     // Send the student's current letter again, with a working link.
     await owner.clearH4StudentLetter(id)
+    await owner.clearH4FacultyLetter(id)
     await h4Notifications.handoff(r, { resendLinks: true })
     return success({ queued: true }, 200, "Notifications queued")
   },

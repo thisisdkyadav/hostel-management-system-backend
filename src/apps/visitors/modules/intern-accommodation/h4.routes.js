@@ -4,7 +4,7 @@ import { authenticate } from "../../../../middlewares/auth.middleware.js"
 import { routeGuard } from "../../../../lib/api-kit/index.js"
 import { asyncHandler } from "../../../../utils/index.js"
 import { freshUser, isDesk } from "./h4.helpers.js"
-import { resolveAccess } from "./h4.access.js"
+import { resolveAccess, resolveFacultyAccess } from "./h4.access.js"
 import * as ctrl from "./h4.controller.js"
 
 export const H4_ROUTE_KEYS = {
@@ -33,6 +33,18 @@ const access = asyncHandler(async (req, res, next) => {
   res.setHeader("Cache-Control", "private, no-store")
   return next()
 })
+const facultyAccess = asyncHandler(async (req, res, next) => {
+  req.h4FacultyAccess = await resolveFacultyAccess(req.params.token)
+  if (!req.h4FacultyAccess)
+    return res.status(404).json({
+      success: false,
+      message: "This approval link is invalid or expired. Ask the office to resend it, or approve from your SMS account.",
+    })
+  res.setHeader("Cache-Control", "private, no-store")
+  return next()
+})
+router.get("/approve/:token", facultyAccess, ctrl.facultyLinkView)
+router.post("/approve/:token", facultyAccess, ctrl.facultyLinkDecide)
 router.get("/access/:token", access, ctrl.publicView)
 router.post("/access/:token/payment", access, ctrl.publicPayment)
 router.post("/access/:token/defer", access, ctrl.publicDefer)

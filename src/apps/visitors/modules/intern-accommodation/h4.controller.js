@@ -2,7 +2,7 @@ import { asyncHandler, sendStandardResponse } from "../../../../utils/index.js"
 import { h4Service } from "./h4.service.js"
 import { h4Payments } from "./h4.payments.js"
 import { h4Rooms } from "./h4.rooms.js"
-import { h4Access } from "./h4.access.js"
+import { h4Access, h4FacultyLink } from "./h4.access.js"
 
 const call = (fn) => asyncHandler(async (req, res) => sendStandardResponse(res, await fn(req)))
 const file = (fn) =>
@@ -51,6 +51,8 @@ export const photo = file((req) => h4Payments.photo(id(req), req.user))
 export const photoReview = call((req) => h4Payments.photoReview(id(req), req.body, req.user))
 export const exportInvoices = file((req) => h4Service.exportInvoices(req.query, req.user))
 export const publicView = call((req) => h4Access.view(req.h4Access))
+export const facultyLinkView = call((req) => h4FacultyLink.view(req.h4FacultyAccess))
+export const facultyLinkDecide = call((req) => h4FacultyLink.decide(req.h4FacultyAccess, req.body))
 export const publicInvoice = file((req) => h4Access.invoice(req.h4Access))
 export const publicQr = file((req) => h4Access.qr(req.h4Access))
 export const publicPhoto = file((req) => h4Access.messPhotoFile(req.h4Access))

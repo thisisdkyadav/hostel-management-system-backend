@@ -55,8 +55,15 @@ const SUBJECTS = {
 export const studentLetterKind = (r) => {
   const pick = (kind, detail = "") => ({ kind, key: `${kind}:${detail}|${String(r.applicantEmail || "").toLowerCase()}` })
   if (r.status === S.DRAFT || !r.applicantEmail) return null
+  // The student hears nothing until the faculty has approved: an office-made
+  // request waits for the faculty's approval email first. A request stopped
+  // before then (sent back, rejected, cancelled) was never announced to them.
+  const told = !!r.h4.studentLetter?.key
+  if (!told && (r.status === S.PENDING_FA_RECOMMENDATION || (!r.allotment?.hostelId && [S.RETURNED_TO_STUDENT, S.REJECTED, S.CANCELLED].includes(r.status))))
+    return null
   if (r.status === S.CANCELLED) return pick("cancelled")
   if (r.status === S.REJECTED) return pick("rejected")
+  if (r.status === S.PENDING_FA_RECOMMENDATION) return null
   if (!r.allotment?.hostelId) return pick("received", String(r.h4.facultyEmail || "").toLowerCase())
   if (r.h4.amendment?.stage) return pick("date-change", r.h4.amendment.changeId)
   if ([S.CHECKED_OUT, S.INVOICED].includes(r.status))
@@ -222,7 +229,7 @@ export const studentLetter = (r, kind, ctx) => {
           `This is with reference to your accommodation request for the internship at IIT Indore. We are pleased to inform you that hostel accommodation has been requested for you${by} under the supervision of <strong>${esc(r.h4.facultyName)}</strong>, for ${esc(date(r.stay.fromDate))} to ${esc(date(r.stay.toDate))}.`,
         ),
         details,
-        p("The request is now being reviewed by your faculty supervisor and the Chief Warden Office. <strong>You do not need to do anything right now.</strong>"),
+        p("Your faculty supervisor has approved the request, and it is now with the Chief Warden Office for review. <strong>You do not need to do anything right now.</strong>"),
         p(
           `Once the request is approved, you will receive another email from this address with your hostel, the accommodation${config.messDailyRate ? " and mess" : ""} charges, and a link to pay. The charges are payable by you before your stay begins.`,
         ),
@@ -349,6 +356,31 @@ export const studentLetter = (r, kind, ctx) => {
     p(contactLine(config)),
     signOff,
     genuine(["charges", "charges-rejected", "extra", "extra-rejected"].includes(kind) ? pay.paymentLink : "", !!link),
+  ].join("")
+  return { subject, html: baseEmailTemplate(content, LETTERHEAD) }
+}
+
+// Faculty approval request for office-made requests: one email per faculty
+// (a whole batch when the office submits several), with one button to the
+// no-login approval page. The student is written to only after approval.
+export const facultyApprovalLetter = (requests, { link, creatorName }) => {
+  const first = requests[0]
+  const many = requests.length > 1
+  const rows = requests.map(
+    (r) =>
+      `<tr><td style="padding:8px 12px 8px 0;border-bottom:1px solid #E2E8F0;color:#0A1628;">${esc(r.applicantName)}${r.h4.institute ? `<br><span style="color:#64748B;font-size:13px;">${esc(r.h4.institute)}</span>` : ""}</td><td style="padding:8px 0;border-bottom:1px solid #E2E8F0;color:#334155;">${esc(date(r.stay.fromDate))} to ${esc(date(r.stay.toDate))}</td></tr>`,
+  )
+  const subject = `Approve hostel accommodation for ${many ? `${requests.length} students` : first.applicantName} – ${TITLE}`
+  const content = [
+    `<h2>${many ? `${requests.length} accommodation requests need your approval` : "An accommodation request needs your approval"}</h2>`,
+    p(`Dear ${esc(first.h4.facultyName || "Faculty")},`),
+    p(
+      `${esc(creatorName || "The office")} has requested hostel accommodation for ${many ? `${requests.length} students` : "a student"} under your supervision. The request goes to the Chief Warden Office only after you approve it, and the ${many ? "students are" : "student is"} informed only then.`,
+    ),
+    `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;margin:8px 0 20px;font-size:14px;">${rows.join("")}</table>`,
+    button(link, "Review and approve"),
+    p('<span class="muted-text">No login is needed. The link is personal to you and valid for 30 days.</span>'),
+    signOff,
   ].join("")
   return { subject, html: baseEmailTemplate(content, LETTERHEAD) }
 }

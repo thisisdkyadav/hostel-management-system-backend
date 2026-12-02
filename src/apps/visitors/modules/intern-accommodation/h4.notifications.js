@@ -18,10 +18,18 @@ import {
 import { S, isClosed, messReady } from "./h4.helpers.js"
 import { h4Service } from "./h4.service.js"
 import { getH4Config } from "./h4.config.js"
-import { studentLetterKind, studentLetter } from "./h4.letters.js"
+import { studentLetterKind, studentLetter, facultyApprovalLetter } from "./h4.letters.js"
 import { hostelQueries } from "../../../../services/hostel/hostelQueries.service.js"
 
 export const H4_TOKEN_TYPE = "h4_request_access"
+// Office-made requests wait for the faculty's approval from an emailed link.
+export const awaitingFaculty = (r) =>
+  r.status === S.PENDING_FA_RECOMMENDATION && r.currentStage === "faculty" && !r.h4.amendment?.stage && !!r.h4.facultyEmail
+// One approval email per submission: a resubmitted request emails again.
+export const facultyApprovalKey = (r) => {
+  const at = [...(r.timeline || [])].reverse().find((t) => t.status === S.PENDING_FA_RECOMMENDATION)?.at
+  return `${String(r.h4.facultyEmail || "").toLowerCase()}|${at ? +new Date(at) : ""}`
+}
 const esc = (v) =>
   String(v || "").replace(
     /[&<>"']/g,
@@ -60,6 +68,40 @@ export const h4Notifications = {
   async handoff(r, { digest = false } = {}) {
     if (!r?.h4 || r.status === S.DRAFT) return
     await owner.queueH4Notification(r._id, r.h4.revision, { digest })
+  },
+  // Faculty approval emails for requests waiting on their faculty, grouped
+  // per faculty. The link opens a no-login page listing these requests.
+  async facultyApprovals(requests) {
+    const groups = new Map()
+    for (const r of requests) {
+      if (!awaitingFaculty(r) || r.h4.facultyLetter?.key === facultyApprovalKey(r)) continue
+      const id = String(r.h4.facultyUserId)
+      if (!groups.has(id)) groups.set(id, [])
+      groups.get(id).push(r)
+    }
+    const messages = []
+    for (const [facultyUserId, rows] of groups) {
+      const { rawToken } = await createActionLinkToken({
+        type: H4_TOKEN_TYPE,
+        subjectModel: "AccommodationRequest",
+        subjectId: rows[0]._id,
+        recipientEmail: rows[0].h4.facultyEmail,
+        payload: { purpose: "faculty", facultyUserId, requestIds: rows.map((r) => String(r._id)) },
+        expiresAt: new Date(Date.now() + 30 * 86400000),
+      })
+      const letter = facultyApprovalLetter(rows, {
+        link: `${base}/intern-accommodation/approve/${rawToken}`,
+        creatorName: rows[0].h4.creatorName,
+      })
+      messages.push({
+        to: rows[0].h4.facultyEmail,
+        subject: letter.subject,
+        body: letter.html,
+        useTemplate: false,
+        facultyKeys: rows.map((r) => [r._id, facultyApprovalKey(r)]),
+      })
+    }
+    return messages
   },
   // Institute-side recipients (queues + creator). Bulk actions send these one
   // digest instead of an email per student; the student always gets their own.
@@ -118,6 +160,7 @@ export const h4Notifications = {
       })
     }
     if (letter) messages.push(letter)
+    if (!skipInternal) messages.push(...(await this.facultyApprovals([r])))
     return messages
   },
   async studentMessage(r) {
@@ -175,6 +218,7 @@ export const h4Notifications = {
   },
   async digestMessages(job) {
     const requests = await queries.listH4({ _id: { $in: job.requestIds } }, { limit: job.requestIds.length })
+    const approvals = await this.facultyApprovals(requests)
     const byEmail = new Map()
     for (const r of requests)
       for (const x of await this.internal(r)) {
@@ -186,7 +230,7 @@ export const h4Notifications = {
         if (!entry.groups.has(label)) entry.groups.set(label, new Map())
         entry.groups.get(label).set(String(r._id), r)
       }
-    return [...byEmail].map(([email, { role, groups }]) => {
+    const summaries = [...byEmail].map(([email, { role, groups }]) => {
       // A request waiting on this recipient is listed only under that action.
       const updated = groups.get("Updated")
       if (updated)
@@ -210,12 +254,18 @@ export const h4Notifications = {
         body: `<p>${esc(job.note)}.</p>${sections}<p><a href="${esc(`${base}/${role}/intern-accommodation`)}">Open intern accommodation</a></p>`,
       }
     })
+    return [...summaries, ...approvals]
+  },
+  async sendFacultyApproval({ facultyKeys, ...message }) {
+    const result = await emailService.sendCustomEmail(message)
+    if (result?.success) for (const [id, key] of facultyKeys) await owner.setH4FacultyLetter(id, key)
+    return result
   },
   async deliverDigest(job) {
     const failures = []
     try {
       for (const message of await this.digestMessages(job)) {
-        const result = await emailService.sendCustomEmail(message)
+        const result = message.facultyKeys ? await this.sendFacultyApproval(message) : await emailService.sendCustomEmail(message)
         if (!result?.success) failures.push(result?.error || "Email delivery failed")
       }
     } catch (e) {
@@ -229,7 +279,7 @@ export const h4Notifications = {
     try {
       const failures = []
       for (const { studentKey, kindLabel, ...message } of await this.messages(r, { skipInternal })) {
-        const result = await emailService.sendCustomEmail(message)
+        const result = message.facultyKeys ? await this.sendFacultyApproval(message) : await emailService.sendCustomEmail(message)
         if (!result?.success) failures.push(result?.error || "Email delivery failed")
         else if (studentKey) await owner.setH4StudentLetter(r._id, studentKey)
       }
