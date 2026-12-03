@@ -256,6 +256,19 @@ export const h4Notifications = {
     })
     return [...summaries, ...approvals]
   },
+  // CW Office asked for a new mess photo: sent at once (outside the letter-key
+  // flow, so it also reaches students already in their room).
+  async sendPhotoUpdate(r) {
+    const config = await getH4Config()
+    const letter = studentLetter(r, "photo-update", { config, link: await this.accessLink(r) })
+    return emailService.sendCustomEmail({
+      to: r.applicantEmail,
+      replyTo: config.contactEmail || undefined,
+      subject: letter.subject,
+      body: letter.html,
+      useTemplate: false,
+    })
+  },
   async sendFacultyApproval({ facultyKeys, ...message }) {
     const result = await emailService.sendCustomEmail(message)
     if (result?.success) for (const [id, key] of facultyKeys) await owner.setH4FacultyLetter(id, key)

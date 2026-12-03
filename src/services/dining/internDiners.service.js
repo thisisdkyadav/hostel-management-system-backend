@@ -27,6 +27,11 @@ const PIN_PATTERN = /^99\d{8}$/
 
 const idOf = (value) => String(value?._id || value || "")
 
+// Eats with an approved photo, or with the face of an earlier approved photo
+// while a requested new photo waits for review.
+const HAS_FACE_OR_APPROVED = { $or: [{ "h4.messPhoto.status": "Approved" }, { "h4.dining.faceStoredAt": { $ne: null } }] }
+const hasFaceOrApproved = (row) => row.h4?.messPhoto?.status === "Approved" || Boolean(row.h4?.dining?.faceStoredAt)
+
 /** The intern's name (the request's only guest). */
 export const internName = (request) => String(request?.guests?.[0]?.name || request?.applicantName || "").trim()
 
@@ -63,7 +68,7 @@ const toDiner = (request) => ({
 
 /** Every intern who can eat (pin given or not). */
 export const listInternDiners = async () => {
-  const rows = await accommodationQueries.findH4MessDiners({ "h4.messPhoto.status": "Approved" })
+  const rows = await accommodationQueries.findH4MessDiners(HAS_FACE_OR_APPROVED)
   return rows.map(toDiner)
 }
 
@@ -71,12 +76,29 @@ export const listInternDiners = async () => {
 export const findInternDinerByPin = async (pin) => {
   const key = String(pin || "").trim()
   if (!PIN_PATTERN.test(key)) return null
-  const [row] = await accommodationQueries.findH4MessDiners({ "h4.dining.pin": key, "h4.messPhoto.status": "Approved" })
+  const [row] = await accommodationQueries.findH4MessDiners({ "h4.dining.pin": key, ...HAS_FACE_OR_APPROVED })
   return row ? toDiner(row) : null
 }
 
 /** Is the intern allowed to eat on `dayKey`? */
 export const internEatsOn = (diner, dayKey) => inRange(diner.meals, dayKey)
+
+/**
+ * The request's dining pin, handing out the next free one if it has none.
+ * Returns "" when it couldn't (retry later).
+ */
+export const ensureInternPin = async (requestId) => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const [current] = await accommodationQueries.findH4ByIds([requestId], "h4.dining.pin")
+    if (current?.h4?.dining?.pin) return current.h4.dining.pin
+    const last = await accommodationQueries.findLastH4DiningPin()
+    const pin = `99${String((last ? Number(last.slice(2)) : 0) + 1).padStart(8, "0")}`
+    if (await accommodationQueries.isH4DiningPinTaken(pin)) continue
+    await accommodationOwner.initH4DiningPin(requestId, pin)
+  }
+  const [current] = await accommodationQueries.findH4ByIds([requestId], "h4.dining.pin")
+  return current?.h4?.dining?.pin || ""
+}
 
 /**
  * Give every eligible intern whose stay hasn't ended a pin, and store their
@@ -87,18 +109,14 @@ export const syncInternDiners = async ({ now = new Date() } = {}) => {
   const today = todayKey(now)
   const rows = await accommodationQueries.findH4MessDiners({ "h4.messPhoto.status": "Approved" })
   const result = { pins: 0, faces: 0, problems: [] }
-  let last = await accommodationQueries.findLastH4DiningPin()
-  let next = last ? Number(last.slice(2)) + 1 : 1
 
   for (const row of rows) {
     const { toKey } = internMealRange(row)
     if (!toKey || toKey < today) continue // stay over: nothing to do
     let pin = row.h4?.dining?.pin || ""
     if (!pin) {
-      pin = `99${String(next).padStart(8, "0")}`
-      const written = await accommodationOwner.initH4DiningPin(row._id, pin)
-      if (!written.modifiedCount) continue // someone else just gave it one
-      next++
+      pin = await ensureInternPin(row._id)
+      if (!pin) continue
       result.pins++
     }
     const photoRef = row.h4?.messPhoto?.fileRef || ""
@@ -132,7 +150,7 @@ export const internRosterToday = async ({ now = new Date() } = {}) => {
   const off = []
   for (const row of rows) {
     const diner = toDiner(row)
-    if (row.h4?.messPhoto?.status === "Approved" && internEatsOn(diner, today)) onMachine.push({ pin: diner.pin, name: diner.name })
+    if (hasFaceOrApproved(row) && internEatsOn(diner, today)) onMachine.push({ pin: diner.pin, name: diner.name })
     else off.push(diner.pin)
   }
   return { onMachine, off }

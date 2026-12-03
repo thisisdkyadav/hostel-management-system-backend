@@ -73,6 +73,12 @@ export const accommodationQueries = {
       status: { $nin: [ACCOMMODATION_STATUS.REJECTED, ACCOMMODATION_STATUS.CANCELLED] }, ...filter,
     }).select("status stay guests.name applicantName h4.caterer h4.messPhoto h4.dining h4.category h4.messCharge").lean()
   },
+  async findH4ByIds(ids, select = "") {
+    return AccommodationRequest.find({ _id: { $in: ids }, typeKey: "intern" }).select(select).lean()
+  },
+  async isH4DiningPinTaken(pin) {
+    return Boolean(await AccommodationRequest.exists({ typeKey: "intern", "h4.dining.pin": pin }))
+  },
   /** Highest intern dining pin handed out so far ("" when none). */
   async findLastH4DiningPin() {
     const row = await AccommodationRequest.findOne({ typeKey: "intern", "h4.dining.pin": { $regex: /^99\d{8}$/ } }).sort({ "h4.dining.pin": -1 }).select("h4.dining.pin").lean()

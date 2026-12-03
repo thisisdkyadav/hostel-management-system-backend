@@ -17,11 +17,13 @@ import {
   mutate,
   clean,
   parsePaidAt,
+  freshUser,
 } from "./h4.helpers.js"
 import { fileAccessService } from "../../../../services/storage/file-access.service.js"
 import { h4Notifications } from "./h4.notifications.js"
 import { h4Service } from "./h4.service.js"
 import { getH4Config, h4PaymentQr } from "./h4.config.js"
+import { internPhotoStatus, startInternPhotoTest } from "../../../../services/dining/internPhotoTest.service.js"
 
 // The student pays one combined bill (accommodation + GST + mess). The IIT
 // requester may still submit proof on the student's behalf.
@@ -279,6 +281,41 @@ export const h4Payments = {
       audit(r, u, body.action === "approve" ? "Mess photo approved" : `Mess photo rejected: ${reason}`)
     })
     return notify(result)
+  },
+  // CW Office asks the student for a new mess photo (any time, even after
+  // approval) with a message; the student is emailed the upload link at once.
+  // An approved photo stays on the face machines until the new one is approved.
+  async photoUpdateRequest(id, body, user) {
+    const message = clean(body.message, 1500)
+    const result = await mutate(id, body, user, (r, u) => {
+      if (!isOffice(u)) return forbidden()
+      if (isClosed(r)) return badRequest("This request is closed")
+      if (r.h4.mess !== "with" || !r.h4.caterer) return badRequest("Mess is not assigned for this stay")
+      if (!message) return badRequest("Write a message for the student")
+      if (!r.h4.messPhoto) r.h4.messPhoto = { status: "Pending" }
+      r.h4.messPhoto.reupload = { requestedAt: new Date(), by: u._id, message }
+      audit(r, u, `New mess photo requested: ${message}`)
+    }, { notify: false })
+    if (!result.success) return result
+    const sent = await h4Notifications.sendPhotoUpdate(result.data)
+    if (!sent?.success) return badRequest("Saved, but the email could not be sent. Try again.")
+    return success(result.data, 200, "Email sent to the student")
+  },
+  // CW Office: send the current photo to a face machine and see if it can make a face.
+  async photoCheck(id, user) {
+    const read = await h4Service.get(id, user)
+    if (!read.success) return read
+    if (!isOffice(await freshUser(user))) return forbidden()
+    const r = read.data
+    if (r.h4.mess !== "with" || !r.h4.caterer) return badRequest("Mess is not assigned for this stay")
+    const started = await startInternPhotoTest(r, { by: user._id })
+    if (!started.ok) return badRequest(started.message)
+    return success(await internPhotoStatus(await queries.findH4ById(id, { lean: true })))
+  },
+  async photoStatus(id, user) {
+    const read = await h4Service.get(id, user)
+    if (!read.success) return read
+    return success(await internPhotoStatus(read.data))
   },
   async photo(id, user) {
     const result = await h4Service.get(id, user)

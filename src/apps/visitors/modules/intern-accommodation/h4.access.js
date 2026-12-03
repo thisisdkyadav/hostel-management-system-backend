@@ -161,7 +161,7 @@ export const h4Access = {
         messCharge: r.h4.messCharge || null,
         caterer: r.h4.caterer ? { name: r.h4.caterer.name } : null,
         messPhoto: r.h4.messPhoto
-          ? { status: r.h4.messPhoto.status, note: r.h4.messPhoto.note, submittedAt: r.h4.messPhoto.submittedAt, hasFile: !!r.h4.messPhoto.fileRef }
+          ? { status: r.h4.messPhoto.status, note: r.h4.messPhoto.note, submittedAt: r.h4.messPhoto.submittedAt, hasFile: !!r.h4.messPhoto.fileRef, updateRequested: r.h4.messPhoto.reupload?.requestedAt ? r.h4.messPhoto.reupload.message || "Please upload a new photo." : "" }
           : null,
         amendment: r.h4.amendment,
       },
@@ -219,7 +219,8 @@ export const h4Access = {
     const r = access.request
     if (!Number.isInteger(revision)) return badRequest("Refresh the page before uploading")
     if (r.h4.mess !== "with" || !r.h4.caterer) return badRequest("The mess photo opens once your mess is assigned")
-    if (!["Pending", "Rejected", "Submitted"].includes(r.h4.messPhoto?.status))
+    const replacing = Boolean(r.h4.messPhoto?.reupload?.requestedAt)
+    if (!replacing && !["Pending", "Rejected", "Submitted"].includes(r.h4.messPhoto?.status))
       return badRequest("Your mess photo is already approved")
     if ([S.CHECKED_OUT, S.INVOICED].includes(r.status)) return badRequest("This stay is closed")
     if (r.h4.revision !== revision) return badRequest("This request changed. Refresh before uploading.")
@@ -238,9 +239,9 @@ export const h4Access = {
     const ref = stored?.file_ref || stored?.fileRef || stored?.data?.fileRef
     if (!ref) return badRequest("Photo upload failed")
     const result = await mutate(String(r._id), { revision }, access.user, (request) => {
-      if (request.h4.mess !== "with" || !request.h4.caterer || request.h4.messPhoto?.status === "Approved")
+      if (request.h4.mess !== "with" || !request.h4.caterer || (request.h4.messPhoto?.status === "Approved" && !request.h4.messPhoto?.reupload?.requestedAt))
         return badRequest("The mess photo cannot be changed now")
-      request.h4.messPhoto = { status: "Submitted", fileRef: ref, submittedAt: new Date(), reviewedBy: null, reviewedAt: null, note: "" }
+      request.h4.messPhoto = { status: "Submitted", fileRef: ref, submittedAt: new Date(), reviewedBy: null, reviewedAt: null, note: "", reupload: null }
       audit(request, access.user, "Mess photo submitted by the student")
     })
     if (result.success) await h4Notifications.handoff(result.data)

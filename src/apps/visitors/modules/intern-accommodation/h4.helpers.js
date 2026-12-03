@@ -39,7 +39,9 @@ export const paid = (r) =>
   r.payment?.status === "Verified" && (r.additionalPayments || []).every((p) => p.status === "Verified")
 // A stay with mess goes to the hostel for a room only after Accounts picks the
 // caterer and CW Office approves the student's mess photo.
-export const messReady = (r) => r.h4?.mess !== "with" || (!!r.h4.caterer && r.h4.messPhoto?.status === "Approved")
+// An approved photo already on the machines (h4.dining.faceStoredAt) still counts
+// while CW Office's requested replacement waits for review.
+export const messReady = (r) => r.h4?.mess !== "with" || (!!r.h4.caterer && (r.h4.messPhoto?.status === "Approved" || !!r.h4.dining?.faceStoredAt))
 export const audit = (r, u, note, status = r.status) => {
   r.status = status
   r.stageDeadlineAt = null // H4 requires an explicit Chief Warden decision.

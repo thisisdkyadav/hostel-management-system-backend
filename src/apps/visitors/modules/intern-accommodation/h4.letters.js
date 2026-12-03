@@ -41,6 +41,7 @@ const SUBJECTS = {
   photo: "Payment verified: upload your mess photo",
   "photo-rejected": "Mess photo not accepted: please upload again",
   "photo-approved": "Mess photo approved",
+  "photo-update": "Please upload a new mess photo",
   room: "Room allotted",
   "date-change": "Change of stay dates under review",
   completed: "Stay completed: invoice attached",
@@ -187,12 +188,16 @@ const photoSteps = (r) =>
     "Check the preview, then select Submit photo.",
     `The Chief Warden Office checks the photo. Once it is approved, the hostel allots your room and you receive an email with the room number. Please upload it as soon as possible, before ${date(r.stay.fromDate)}.`,
   ].map((x) => `<li>${esc(x)}</li>`).join("")}</ol>`
-const photoTips = `<p><strong>Photo guidelines</strong></p><ul style="margin:0 0 16px;padding-left:20px;line-height:1.7;font-size:14px;color:#334155;">${[
-  "A recent photo facing the camera, with your full face visible",
-  "Good light and a plain background",
-  "No sunglasses, cap or mask; only you in the photo",
+// The face machines at the mess read this photo, so these are strict.
+export const PHOTO_GUIDELINES = [
+  "A recent, clear photo of your face only (head and shoulders), looking straight at the camera",
+  "Neutral expression: no smiling, mouth closed, eyes open",
+  "Full face visible: hair away from the eyes; no sunglasses, cap, mask or headphones (spectacles are fine if there is no glare)",
+  "Even light on your face (no shadows or light from behind) and a plain background",
+  "Only you in the photo; not blurred, not a photo of a photo or of an ID card, no filters or edits",
   "PNG or JPG, up to 5 MB",
-].map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
+]
+const photoTips = `<p><strong>Photo guidelines</strong></p><ul style="margin:0 0 16px;padding-left:20px;line-height:1.7;font-size:14px;color:#334155;">${PHOTO_GUIDELINES.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`
 
 const nonRefundable = (r) =>
   p(
@@ -301,6 +306,19 @@ export const studentLetter = (r, kind, ctx) => {
       p(`This is with reference to your hostel accommodation at IIT Indore. Your mess is <strong>${esc(r.h4.caterer?.name)}</strong>.`),
       box("warning", `Your mess photo was not accepted${r.h4.messPhoto?.note ? `: <strong>${esc(r.h4.messPhoto.note)}</strong>` : "."}<br>Please upload a new photo. Your room is allotted only after the photo is approved.`),
       photoSteps(r),
+      photoTips,
+      pageButton(link, "Upload a new photo"),
+      details,
+    ],
+    "photo-update": () => [
+      p(`This is with reference to your hostel accommodation at IIT Indore. Your mess is <strong>${esc(r.h4.caterer?.name)}</strong>. The face scanner at the mess identifies you from your mess photo.`),
+      box("warning", `<strong>Message from the Chief Warden Office:</strong><br>${esc(r.h4.messPhoto?.reupload?.message || "Please upload a new photo.").replace(/\n/g, "<br>")}`),
+      `<p><strong>How to upload</strong></p><ol style="margin:0 0 16px;padding-left:20px;line-height:1.7;font-size:14px;color:#334155;">${[
+        "Open your accommodation page using the button below.",
+        "In the Mess section, select Choose photo and pick a new photo of your face.",
+        "Check the preview, then select Submit photo.",
+        "The Chief Warden Office checks the photo and you receive an email once it is approved.",
+      ].map((x) => `<li>${esc(x)}</li>`).join("")}</ol>`,
       photoTips,
       pageButton(link, "Upload a new photo"),
       details,

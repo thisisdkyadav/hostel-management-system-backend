@@ -19,6 +19,12 @@ const MessPhotoSchema = new mongoose.Schema({
   reviewedBy: id,
   reviewedAt: { type: Date, default: null },
   note: str,
+  // CW Office asked for a new photo (even an approved one): the access link
+  // takes a new upload and the student was emailed this message. Cleared on upload.
+  reupload: {
+    type: new mongoose.Schema({ requestedAt: { type: Date, default: null }, by: id, message: str }, { _id: false }),
+    default: null,
+  },
 }, { _id: false })
 export const H4DetailsSchema = new mongoose.Schema(
   {
@@ -74,6 +80,16 @@ export const H4DetailsSchema = new mongoose.Schema(
           photoRef: str, // the messPhoto.fileRef the face was made from
           faceStoredAt: { type: Date, default: null },
           problem: str, // why the photo couldn't be used, if it couldn't
+          // CW Office's "Check on machine": the current photo sent to one face
+          // machine under a test pin (98…); the photo command's answer says
+          // whether the machine could make a face from it.
+          check: {
+            type: new mongoose.Schema(
+              { sn: str, testPin: str, commandId: { type: Number, default: 0 }, photoRef: str, requestedAt: { type: Date, default: null }, by: id, problem: str },
+              { _id: false },
+            ),
+            default: null,
+          },
         },
         { _id: false },
       ),

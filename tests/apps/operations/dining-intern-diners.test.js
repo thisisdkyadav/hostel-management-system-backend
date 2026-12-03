@@ -61,4 +61,36 @@ describe("Interns/PRJ in dining (no SMS account)", () => {
     expect(bill.data.byBasis.intern.students).toBe(2)
     void period
   })
+
+  it("a requested new photo keeps the approved face in use; the machine check reads the photo command", async () => {
+    const m = await import("../../../src/models/index.js")
+    const { Caterer, AccommodationRequest, IclockDevice, IclockCommand } = m
+    const caterer = await Caterer.create({ name: `Photo Caterer ${Date.now()}`, email: `pc-${Date.now()}@hms.test` })
+    const requester = await seed.createUser({ role: "Admin", name: "H4 Office 2" })
+    const r = await AccommodationRequest.create({
+      typeKey: "intern", requesterUserId: requester._id, status: "Checked In", guests: [{ name: "Face Test", gender: "Female" }],
+      payment: { status: "Verified" }, stay: { fromDate: day(-1), toDate: day(3) },
+      h4: { mess: "with", caterer: { catererId: caterer._id, name: caterer.name }, messPhoto: { status: "Submitted", fileRef: "media://new" }, dining: { pin: "9900009001", photoRef: "media://old", faceStoredAt: new Date() } },
+    })
+    const { internRosterToday, findInternDinerByPin } = await import("../../../src/services/dining/internDiners.service.js")
+    expect((await internRosterToday()).onMachine.map((p) => p.pin)).toContain("9900009001")
+    expect(await findInternDinerByPin("9900009001")).not.toBeNull()
+    const { messReady } = await import("../../../src/apps/visitors/modules/intern-accommodation/h4.helpers.js")
+    expect(messReady(r.toObject())).toBe(true)
+
+    const { internPhotoStatus, testPinFor } = await import("../../../src/services/dining/internPhotoTest.service.js")
+    expect(testPinFor("9900009001")).toBe("9800009001")
+    const sn = `T${Date.now()}`
+    await IclockDevice.create({ sn, sync: { enabled: true }, lastSeenAt: new Date() })
+    const at = new Date(Date.now() - 60_000)
+    await IclockCommand.create({ sn, commandId: 1, command: "DATA UPDATE BIOPHOTO", status: "done", returnCode: 0, doneAt: at, ref: { kind: "roster-face", key: "9800009001" } })
+    const withCheck = (commandId) => ({ ...r.toObject(), h4: { ...r.toObject().h4, dining: { pin: "9900009001", check: { sn, testPin: "9800009001", commandId, photoRef: "media://new", requestedAt: at } } } })
+    expect((await internPhotoStatus(withCheck(1))).check.status).toBe("works")
+    await IclockCommand.create({ sn, commandId: 2, command: "DATA UPDATE BIOPHOTO", status: "done", returnCode: 0, doneAt: at, machineError: { code: "D01E0001", message: "", at }, ref: { kind: "roster-face", key: "9800009001" } })
+    const refused = (await internPhotoStatus(withCheck(2))).check
+    expect(refused.status).toBe("refused")
+    expect(refused.message).toMatch(/face/i)
+    await IclockCommand.create({ sn, commandId: 3, command: "DATA UPDATE BIOPHOTO", status: "sent", ref: { kind: "roster-face", key: "9800009001" } })
+    expect((await internPhotoStatus({ ...withCheck(3), h4: { ...withCheck(3).h4, dining: { ...withCheck(3).h4.dining, check: { ...withCheck(3).h4.dining.check, requestedAt: new Date() } } } })).check.status).toBe("checking")
+  })
 })
