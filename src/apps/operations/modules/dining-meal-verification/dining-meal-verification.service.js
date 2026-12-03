@@ -15,6 +15,7 @@ import {
   getCatererDiningRebateSummary,
 } from "../../../../services/dining/dining-rebate.service.js"
 import { loadScanTags, loadTagContext } from "../../../../services/dining/tagResolve.js"
+import { findInternDinerByPin, internEatsOn, INTERN_DINER_KIND, INTERN_DINER_LABEL } from "../../../../services/dining/internDiners.service.js"
 
 const VERIFIED_STATUS = "verified"
 const DUPLICATE_STATUS = "duplicate"
@@ -127,7 +128,9 @@ export const serializeVerification = (verification = {}) => ({
   caterer: serializeCaterer(verification.catererId && typeof verification.catererId === "object" ? verification.catererId : null),
   expectedCatererId: verification.expectedCatererId?._id || verification.expectedCatererId || null,
   expectedCaterer: serializeCaterer(verification.expectedCatererId && typeof verification.expectedCatererId === "object" ? verification.expectedCatererId : null),
-  student: serializeStudent(verification.studentProfileId && typeof verification.studentProfileId === "object" ? verification.studentProfileId : null),
+  student: serializeStudent(verification.studentProfileId && typeof verification.studentProfileId === "object" ? verification.studentProfileId : null)
+    || (verification.dinerKind ? { id: null, profileId: null, name: verification.dinerName || "", email: "", profileImage: "", rollNumber: verification.rollNumber, category: INTERN_DINER_LABEL } : null),
+  dinerKind: verification.dinerKind || "",
   rollNumber: verification.rollNumber,
   mealSlotKey: verification.mealSlotKey,
   mealSlotName: verification.mealSlotName,
@@ -155,6 +158,7 @@ export const serializeVerificationsWithTags = async (verifications = []) => {
   const tagsOf = await loadScanTags(verifications)
   return verifications.map((verification) => {
     const entry = serializeVerification(verification)
+    if (entry.student && verification.dinerKind) return { ...entry, student: { ...entry.student, tags: [{ id: "interns-prj", name: INTERN_DINER_LABEL }] } }
     return entry.student ? { ...entry, student: { ...entry.student, tags: tagsOf(verification) } } : entry
   })
 }
@@ -202,8 +206,10 @@ const createVerificationRecord = async ({
   scanner = null,
   deviceId = "",
   message = "",
+  diner = null,
 }) => {
   const verification = await diningOwner.createVerification({
+    ...(diner ? { dinerKind: INTERN_DINER_KIND, dinerName: diner.name, accommodationRequestId: diner.requestId } : {}),
     periodId: period?._id || null,
     catererId: catererId || null,
     expectedCatererId: expectedCatererId || null,
@@ -251,6 +257,8 @@ const recordDiningMealAttempt = async ({
   }
 
   if (!studentProfile) {
+    const diner = await findInternDinerByPin(normalizedRollNumber)
+    if (diner) return recordInternMealAttempt({ diner, period, catererId, scannedAt, source, scanner, deviceId })
     const record = await createVerificationRecord({
       catererId,
       rollNumber: normalizedRollNumber,
@@ -388,6 +396,37 @@ const recordDiningMealAttempt = async ({
     201,
     STATUS_MESSAGES[status],
   )
+}
+
+/**
+ * An Interns/PRJ scan (no SMS account): allowed on the stay's days at the H4
+ * caterer, once per meal. See services/dining/internDiners.service.js.
+ */
+const recordInternMealAttempt = async ({ diner, period, catererId, scannedAt, source, scanner, deviceId }) => {
+  const base = { period, catererId, rollNumber: diner.pin, scannedAt, source, scanner, deviceId, diner }
+  const save = async (status, extra = {}) => {
+    const record = await createVerificationRecord({ ...base, ...extra, status })
+    return success({ verification: await serializeRecordWithTags(record) }, 201, extra.message || STATUS_MESSAGES[status])
+  }
+  if (!period) return save(NO_ACTIVE_PERIOD_STATUS, { period: null })
+  const mealSlot = getMealSlotForDate(period, scannedAt)
+  if (!mealSlot) return save(OUTSIDE_MEAL_TIME_STATUS)
+  const day = localDayKey(scannedAt)
+  if (!internEatsOn(diner, day)) {
+    return save(NOT_ALLOCATED_STATUS, { mealSlot, message: `Intern's mess is from ${diner.meals.fromKey} to ${diner.meals.toKey}` })
+  }
+  if (String(diner.catererId) !== String(catererId)) {
+    return save(WRONG_CATERER_STATUS, { mealSlot, expectedCatererId: diner.catererId })
+  }
+  const { start, end } = getDayBounds(scannedAt)
+  const previousVerified = await diningQueries.findOneVerification({
+    rollNumber: diner.pin,
+    dinerKind: INTERN_DINER_KIND,
+    mealSlotKey: mealSlot.key,
+    scannedAt: { $gte: start, $lt: end },
+    status: VERIFIED_STATUS,
+  }, { lean: true })
+  return save(previousVerified ? DUPLICATE_STATUS : VERIFIED_STATUS, { mealSlot, expectedCatererId: diner.catererId })
 }
 
 export const verifyDiningMeal = async (options = {}) => {

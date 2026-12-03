@@ -64,6 +64,21 @@ export const H4DetailsSchema = new mongoose.Schema(
       default: null,
     },
     messPhoto: { type: MessPhotoSchema, default: null },
+    // Dining without an SMS account (temporary): the intern's face-machine ID
+    // (pin, digits only) and the face HMS made from messPhoto for the machines.
+    // See services/dining/internDiners.service.js.
+    dining: {
+      type: new mongoose.Schema(
+        {
+          pin: str,
+          photoRef: str, // the messPhoto.fileRef the face was made from
+          faceStoredAt: { type: Date, default: null },
+          problem: str, // why the photo couldn't be used, if it couldn't
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     proofRefs: { type: [String], default: [] },
     amendment: {
       changeId: { type: mongoose.Schema.Types.ObjectId, default: null },

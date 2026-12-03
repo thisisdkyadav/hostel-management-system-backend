@@ -29,6 +29,7 @@ import { studentProfileQueries } from "../student/studentProfileQueries.service.
 import { bioPhotoQueries } from "../dining/bioPhotoQueries.service.js"
 import { faceUrlFor } from "../dining/scanner-faces.service.js"
 import { withLock, LOCK_NOT_ACQUIRED } from "../lock/distributedLock.js"
+import { internRosterToday, syncInternDiners } from "../dining/internDiners.service.js"
 
 export const MAX_OUTSTANDING = 600
 export const STALE_AFTER_MS = 30 * 60 * 1000
@@ -65,6 +66,21 @@ export const loadWantedRoster = async () => {
       continue
     }
     wanted.set(k, { pin: String(face.rollNumber).trim(), name: profile.userId?.name || face.name || "", faceSha: face.face.sha256 || face.face.ref, url })
+  }
+  // Interns / PRJ (no SMS account): on the machines only during their stay.
+  const interns = await internRosterToday()
+  for (const pin of interns.off) if (!status.has(key(pin))) status.set(key(pin), "Inactive")
+  for (const intern of interns.onMachine) {
+    const k = key(intern.pin)
+    if (status.get(k) === ACTIVE || wanted.has(k)) continue
+    status.set(k, ACTIVE)
+    const face = faces.get(k)
+    const url = face ? faceUrlFor(face) : ""
+    if (!url) {
+      activeWithoutFace.push(intern.pin)
+      continue
+    }
+    wanted.set(k, { pin: intern.pin, name: intern.name || face.name || "", faceSha: face.face.sha256 || face.face.ref, url })
   }
   return { wanted, status, activeWithoutFace, faces }
 }
@@ -290,6 +306,12 @@ export const runDueRosterSyncs = async ({ now = Date.now() } = {}) => {
   const results = {}
   const due = devices.filter((d) => d.lastSeenAt && now - new Date(d.lastSeenAt).getTime() <= ONLINE_WITHIN_MS)
   if (!due.length) return results
+  try {
+    const interns = await syncInternDiners({ now: new Date(now) })
+    if (interns.pins || interns.faces || interns.problems.length) console.log("[iclock] intern diners:", JSON.stringify(interns))
+  } catch (error) {
+    console.error("[iclock] intern diners sync failed:", error?.message || error)
+  }
   const roster = await loadWantedRoster() // once for all machines
   for (const device of due) {
     try {

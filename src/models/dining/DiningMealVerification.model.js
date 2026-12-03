@@ -81,6 +81,11 @@ const DiningMealVerificationSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    // Someone without an SMS account: "intern" = Interns/PRJ from an H4 request
+    // (rollNumber is their machine pin). Empty for students.
+    dinerKind: { type: String, enum: ["", "intern"], default: "" },
+    dinerName: { type: String, default: "", trim: true },
+    accommodationRequestId: { type: mongoose.Schema.Types.ObjectId, ref: "AccommodationRequest", default: null },
   },
   {
     timestamps: true,

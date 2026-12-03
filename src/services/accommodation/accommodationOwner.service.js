@@ -61,6 +61,18 @@ export const accommodationOwner = {
   async clearH4FacultyLetter(requestId) {
     return AccommodationRequest.updateOne({ _id: requestId, typeKey: "intern" }, { $set: { "h4.facultyLetter.key": "" } })
   },
+  /** Give an intern request its dining pin (only if it has none yet). */
+  async initH4DiningPin(requestId, pin) {
+    return AccommodationRequest.updateOne(
+      { _id: requestId, typeKey: "intern", "h4.dining.pin": { $in: [null, ""] } },
+      { $set: { "h4.dining": { pin, photoRef: "", faceStoredAt: null, problem: "" } } },
+    )
+  },
+  /** Intern dining fields (face) — only sets the given h4.dining.* keys; the pin must exist. */
+  async setH4Dining(requestId, fields) {
+    const set = Object.fromEntries(Object.entries(fields).map(([k, v]) => [`h4.dining.${k}`, v]))
+    return AccommodationRequest.updateOne({ _id: requestId, typeKey: "intern" }, { $set: set })
+  },
   async createBatch(data, { session } = {}) {
     const batch = new AccommodationBatch(data)
     await batch.save({ session })

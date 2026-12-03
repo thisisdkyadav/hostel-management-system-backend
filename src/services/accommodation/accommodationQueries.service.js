@@ -66,6 +66,18 @@ export const accommodationQueries = {
       "stay.fromDate": { $lte: new Date(to) }, "stay.toDate": { $gte: new Date(from) },
     }), session).select("applicantName guests status stay").lean()
   },
+  /** With-mess intern requests that eat in dining (see services/dining/internDiners.service.js). */
+  async findH4MessDiners(filter = {}) {
+    return AccommodationRequest.find({
+      typeKey: "intern", "h4.mess": "with", "payment.status": "Verified", "h4.caterer.catererId": { $ne: null },
+      status: { $nin: [ACCOMMODATION_STATUS.REJECTED, ACCOMMODATION_STATUS.CANCELLED] }, ...filter,
+    }).select("status stay guests.name applicantName h4.caterer h4.messPhoto h4.dining h4.category h4.messCharge").lean()
+  },
+  /** Highest intern dining pin handed out so far ("" when none). */
+  async findLastH4DiningPin() {
+    const row = await AccommodationRequest.findOne({ typeKey: "intern", "h4.dining.pin": { $regex: /^99\d{8}$/ } }).sort({ "h4.dining.pin": -1 }).select("h4.dining.pin").lean()
+    return row?.h4?.dining?.pin || ""
+  },
   async findH4Ended() {
     return AccommodationRequest.find({ typeKey: "intern", status: { $in: [ACCOMMODATION_STATUS.ROOMS_ASSIGNED, ACCOMMODATION_STATUS.CHECKED_IN] }, "stay.toDate": { $lte: new Date(new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" })) } }).select("_id").lean()
   },
