@@ -218,6 +218,27 @@ const DiningPeriodSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    // "Pay and Eat": students not allocated to this period may pay for days and
+    // eat once the Accountant verifies the payment (DiningPayEatRequest).
+    // fromKey / toKey ("YYYY-MM-DD") narrow the days on offer; null = period edge.
+    // audience: who sees the option (all-active | all-hostellers | custom roll list).
+    payAndEat: {
+      type: new mongoose.Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          fromKey: { type: String, default: null },
+          toKey: { type: String, default: null },
+          audience: { type: String, enum: ["all-active", "all-hostellers", "custom"], default: "all-hostellers" },
+          rollNumbers: { type: [String], default: [] },
+          qrFileRef: { type: String, default: "" },
+          instructions: { type: String, default: "", trim: true, maxlength: 1000 },
+          updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+          updatedAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     isArchived: {
       type: Boolean,
       default: false,

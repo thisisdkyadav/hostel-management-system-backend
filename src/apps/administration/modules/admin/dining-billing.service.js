@@ -16,6 +16,7 @@ import { success, notFound, badRequest } from '../../../../services/base/index.j
 import { diningQueries } from '../../../../services/dining/diningQueries.service.js';
 import { userQueries } from '../../../../services/user/userQueries.service.js';
 import { studentProfileQueries } from '../../../../services/student/studentProfileQueries.service.js';
+import { payEatQueries } from '../../../../services/dining/payEatQueries.service.js';
 import { allocationQueries } from '../../../../services/dining/allocationQueries.service.js';
 import { MAX_BULK_RECORDS } from '../../../../core/constants/system-limits.constants.js';
 import { billingOwner } from '../../../../services/dining/billingOwner.service.js';
@@ -399,16 +400,24 @@ export const getStudentDiningBilling = async (userId) => {
   const profile = await studentProfileQueries.findByUserId(userId, { select: '_id', lean: true });
   if (!profile) return success({ billingPeriods: [] });
 
-  const [accounts, allocations] = await Promise.all([
+  const [accounts, allocations, payEatRows] = await Promise.all([
     billingQueries.findAccountBillingPeriodIdsByUser(userId),
     allocationQueries.findAllocationPeriodIdsByUser(userId),
+    payEatQueries.findByStudent(userId),
   ]);
+  // Pay and Eat: paid separately (not from semester funds), shown as its own category.
+  const paidToEat = payEatRows.filter((row) => row.status === 'verified');
 
   const semesterIds = new Set(accounts.map((account) => idOf(account.billingPeriodId)));
-  const allocationPeriodIds = allocations.map((allocation) => allocation.periodId);
-  if (allocationPeriodIds.length > 0) {
-    const periods = await diningQueries.findPeriods({ _id: { $in: allocationPeriodIds } }, { select: 'billingPeriodId', lean: true });
-    periods.forEach((period) => { if (period.billingPeriodId) semesterIds.add(idOf(period.billingPeriodId)); });
+  const periodIds = [...allocations.map((allocation) => allocation.periodId), ...paidToEat.map((row) => row.periodId)];
+  const semesterOfPeriod = new Map();
+  if (periodIds.length > 0) {
+    const periods = await diningQueries.findPeriods({ _id: { $in: periodIds } }, { select: 'billingPeriodId', lean: true });
+    periods.forEach((period) => {
+      if (!period.billingPeriodId) return;
+      semesterIds.add(idOf(period.billingPeriodId));
+      semesterOfPeriod.set(idOf(period), idOf(period.billingPeriodId));
+    });
   }
   if (semesterIds.size === 0) return success({ billingPeriods: [] });
 
@@ -432,6 +441,21 @@ export const getStudentDiningBilling = async (userId) => {
         projectedCharges: entry?.projectedCharges || 0,
         balance: entry?.balance || 0,
         clearance: entry?.clearance || 'cleared',
+        payAndEat: paidToEat
+          .filter((row) => semesterOfPeriod.get(idOf(row.periodId)) === idOf(semester))
+          .sort((a, b) => a.fromKey.localeCompare(b.fromKey))
+          .map((row) => ({
+            id: idOf(row),
+            periodId: idOf(row.periodId),
+            fromKey: row.fromKey,
+            toKey: row.toKey,
+            days: row.days,
+            dailyRate: row.dailyRate,
+            amount: row.amount,
+            catererName: catererNames.get(idOf(row.catererId)) || '',
+            utr: row.payment?.utr || '',
+            paidOn: row.payment?.paidOn || '',
+          })),
         perPeriod: (entry?.bills || [])
           .slice()
           .sort((a, b) => new Date(a.period.startDate) - new Date(b.period.startDate))

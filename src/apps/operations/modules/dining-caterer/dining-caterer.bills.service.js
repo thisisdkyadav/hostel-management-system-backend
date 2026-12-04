@@ -10,12 +10,15 @@
  *     least one meal (a verified scan);
  *   - card taken late: paid from the day the card was taken;
  *   - no card taken: not paid.
+ * Interns/PRJ and Pay and Eat students (paid separately, Accountant-verified)
+ * are listed in their own categories: every paid day the caterer serves.
  */
 
 import { allocationQueries } from "../../../../services/dining/allocationQueries.service.js"
 import { computeBills } from "../../../../services/dining/billingData.js"
 import { catererRange, countKeys, intersectRange, todayKey } from "../../../../services/dining/allocationDays.js"
 import { INTERN_DINER_LABEL, listInternDiners } from "../../../../services/dining/internDiners.service.js"
+import { PAY_EAT_LABEL, verifiedPayEaters } from "../../../../services/dining/pay-eat.service.js"
 import { success, badRequest } from "../../../../services/base/index.js"
 import { idOf, getPeriodScope, serializeCaterer, serializePeriod, studentDetails, serializeStudent } from "./dining-caterer.service.js"
 
@@ -30,6 +33,7 @@ export const BASIS_LABELS = {
   "from-day": "Card taken late: from the card day",
   none: "No card taken: not paid",
   intern: "Interns/PRJ: every day of the paid stay",
+  "pay-eat": "Pay and Eat: every day the student paid for",
 }
 
 /** Caterer-bill rows for Interns/PRJ (no SMS account) on this caterer in this period. */
@@ -53,6 +57,38 @@ const internRows = async ({ period, catererKey, today }) => {
       note: `${INTERN_DINER_LABEL}: stay ${diner.meals.fromKey} to ${diner.meals.toKey} (H4 request)`,
       unregistered: false,
       intern: true,
+      segments: [range],
+      ...tally(days),
+      toDate: tally(daysToDate),
+    })
+  }
+  return rows
+}
+
+/** Caterer-bill rows for verified Pay and Eat payments on this caterer in this period. */
+const payEatRows = async ({ period, catererKey, today }) => {
+  const requests = await verifiedPayEaters(period._id, catererKey)
+  if (!requests.length) return []
+  const profiles = await studentDetails(requests.map((row) => row.studentUserId))
+  const serving = catererRange(period, catererKey)
+  const rows = []
+  for (const request of requests) {
+    const range = intersectRange(serving, request)
+    if (!range) continue
+    const rate = Math.max(0, Number(request.dailyRate || 0))
+    const days = countKeys(range.fromKey, range.toKey)
+    const pastTo = intersectRange(range, { fromKey: range.fromKey, toKey: today })
+    const daysToDate = pastTo ? countKeys(pastTo.fromKey, pastTo.toKey) : 0
+    const tally = (n) => ({ ...zero(), days: n, payableDays: n, amount: round2(n * rate), catererDays: n, catererAmount: round2(n * rate) })
+    const student = serializeStudent(profiles.get(idOf(request.studentUserId)), { rollNumber: request.rollNumber, studentUserId: request.studentUserId })
+    rows.push({
+      student: { ...student, category: PAY_EAT_LABEL },
+      basis: "pay-eat",
+      basisLabel: BASIS_LABELS["pay-eat"],
+      fromDay: null,
+      note: `${PAY_EAT_LABEL}: paid for ${request.fromKey} to ${request.toKey} (UTR ${request.payment?.utr || "-"})`,
+      unregistered: false,
+      payEat: true,
       segments: [range],
       ...tally(days),
       toDate: tally(daysToDate),
@@ -101,12 +137,12 @@ export const getCatererBill = async ({ user, query = {} }) => {
       toDate,
     })
   }
-  for (const row of await internRows({ period, catererKey, today })) {
+  for (const row of [...await internRows({ period, catererKey, today }), ...await payEatRows({ period, catererKey, today })]) {
     totals.students += 1
     add(totals, row)
     add(totals.toDate, row.toDate)
-    byBasis.intern.students += 1
-    add(byBasis.intern, row)
+    byBasis[row.basis].students += 1
+    add(byBasis[row.basis], row)
     rows.push(row)
   }
   rows.sort((a, b) => String(a.student.rollNumber).localeCompare(String(b.student.rollNumber), undefined, { numeric: true }))

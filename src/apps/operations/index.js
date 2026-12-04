@@ -42,6 +42,7 @@ import diningTagsRoutes from './modules/dining-tags/index.js';
 import diningMenuRoutes from './modules/dining-menu/index.js';
 import diningBioPhotoRoutes from './modules/dining-bio-photos/index.js';
 import diningScannerUserRoutes from './modules/dining-scanner-users/index.js';
+import diningPayEatRoutes from './modules/dining-pay-eat/index.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import statsRoutes from './modules/stats/stats.routes.js';
 
@@ -68,6 +69,7 @@ router.use('/dining-tags', diningTagsRoutes);
 router.use('/dining-menu', diningMenuRoutes);
 router.use('/dining-bio-photos', diningBioPhotoRoutes);
 router.use('/dining-scanner-users', diningScannerUserRoutes);
+router.use('/dining-pay-eat', diningPayEatRoutes);
 router.use('/caterer', catererMenuRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/stats', statsRoutes);

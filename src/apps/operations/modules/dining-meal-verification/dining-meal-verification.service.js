@@ -16,6 +16,7 @@ import {
 } from "../../../../services/dining/dining-rebate.service.js"
 import { loadScanTags, loadTagContext } from "../../../../services/dining/tagResolve.js"
 import { findInternDinerByPin, internEatsOn, INTERN_DINER_KIND, INTERN_DINER_LABEL } from "../../../../services/dining/internDiners.service.js"
+import { PAY_EAT_LABEL, payEatCatererFor, verifiedPayEaters } from "../../../../services/dining/pay-eat.service.js"
 
 const VERIFIED_STATUS = "verified"
 const DUPLICATE_STATUS = "duplicate"
@@ -309,7 +310,13 @@ const recordDiningMealAttempt = async ({
   // The caterer serving the student on the scan day: none outside their dates
   // (partial stay, stopped allocation, caterer not serving yet), and an
   // earlier caterer for days before a mid-period move.
-  const expectedCatererId = allocation ? catererOnDay(period, allocation, localDayKey(scannedAt)) : null
+  // Not served by an allocation that day: a verified Pay and Eat payment
+  // covering the day lets the student eat at its caterer.
+  let expectedCatererId = allocation ? catererOnDay(period, allocation, localDayKey(scannedAt)) : null
+  const payEat = expectedCatererId
+    ? null
+    : await payEatCatererFor(period._id, studentProfile.userId?._id || studentProfile.userId, localDayKey(scannedAt))
+  if (payEat) expectedCatererId = payEat.catererId
   if (!expectedCatererId) {
     const record = await createVerificationRecord({
       period,
@@ -343,7 +350,7 @@ const recordDiningMealAttempt = async ({
     return success({ verification: await serializeRecordWithTags(record, allocation) }, 201, STATUS_MESSAGES[WRONG_CATERER_STATUS])
   }
 
-  const rebatedStudentIds = await getApprovedRebateStudentIdsForDay({
+  const rebatedStudentIds = payEat ? new Set() : await getApprovedRebateStudentIdsForDay({
     periodId: period._id,
     catererId,
     date: scannedAt,
@@ -488,8 +495,11 @@ export const verifyDiningMealOnBehalf = async ({ rollNumber, catererId = "" } = 
   if (!studentProfile) return badRequest(`No student with roll number ${roll}`)
   if (!period) return badRequest("No dining period is running today")
   const allocation = await allocationQueries.findAllocation(period._id, studentProfile.userId?._id || studentProfile.userId)
-  if (!allocation?.catererId) return badRequest(`${roll} has no caterer this period. Pick a caterer first to record it there.`)
-  return verifyDiningMeal({ rollNumber: roll, catererId: String(allocation.catererId), scannedAt: now, source: "manual" })
+  const servedBy = allocation ? catererOnDay(period, allocation, localDayKey(now)) : null
+  const payEat = servedBy ? null : await payEatCatererFor(period._id, studentProfile.userId?._id || studentProfile.userId, localDayKey(now))
+  const catererForMeal = (servedBy ? String(servedBy) : payEat?.catererId) || (allocation?.catererId ? String(allocation.catererId) : null)
+  if (!catererForMeal) return badRequest(`${roll} has no caterer this period. Pick a caterer first to record it there.`)
+  return verifyDiningMeal({ rollNumber: roll, catererId: catererForMeal, scannedAt: now, source: "manual" })
 }
 
 export const getDiningMealVerificationFeed = async ({
@@ -618,6 +628,20 @@ export const getCurrentMealAvailableStudents = async ({ user = null } = {}) => {
     populateStudent: true,
   })).filter((allocation) => catererOnDay(period, allocation, servedToday) === String(caterer._id))
 
+  // Pay and Eat students this caterer serves today (verified payments).
+  const payEaters = await verifiedPayEaters(period._id, caterer._id, { dayKey: servedToday })
+  if (payEaters.length) {
+    const profiles = await studentProfileQueries.findByUserIds(payEaters.map((row) => row.studentUserId), {
+      select: "rollNumber department degree batch userId",
+      populate: { path: "userId", select: "name email profileImage" },
+      lean: true,
+    })
+    const profileOf = new Map(profiles.map((profile) => [String(profile.userId?._id || profile.userId), profile]))
+    for (const row of payEaters) {
+      allocations.push({ _id: row._id, studentUserId: row.studentUserId, studentProfileId: profileOf.get(String(row.studentUserId)) || null, rollNumber: row.rollNumber, selectedAt: row.reviewedAt, payEat: true })
+    }
+  }
+
   const studentUserIds = allocations.map((allocation) => allocation.studentUserId).filter(Boolean)
   const verificationQuery = {
     periodId: period._id,
@@ -666,7 +690,9 @@ export const getCurrentMealAvailableStudents = async ({ user = null } = {}) => {
   const students = eating.map((allocation) => serializeAvailableStudent({
     allocation,
     verificationStateByStudentId,
-    tags: tagContext.yesTagsOn(String(allocation.studentUserId?._id || allocation.studentUserId || ""), todayKey, { periodId: period._id }),
+    tags: allocation.payEat
+      ? [{ id: "pay-eat", name: PAY_EAT_LABEL }]
+      : tagContext.yesTagsOn(String(allocation.studentUserId?._id || allocation.studentUserId || ""), todayKey, { periodId: period._id }),
   }))
   const verifiedCount = students.filter((student) => student.isVerified).length
 
