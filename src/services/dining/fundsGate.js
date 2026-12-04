@@ -5,6 +5,9 @@
  * their semester funds (institute + HCU), minus the full charges of their
  * other dining periods in the same semester, cover this period's full charge:
  * daily rate x the days they would be served on the chosen caterer.
+ * Rebates are NOT counted here: other periods are charged for every day the
+ * student was allocated, so money freed by rebates never buys a new period
+ * (the fees actually paid must cover it). Bills still deduct rebates.
  * Applies to student self-select, Admin / Dining Office assignment and
  * auto-allocation alike. Moving an already-allocated student is not checked.
  */
@@ -15,6 +18,30 @@ import { prospectiveDays } from "./allocationDays.js"
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100
 const idOf = (value) => String(value?._id || value || "")
+
+/**
+ * A ledger entry's money with and without rebates, leaving out `periodId`'s
+ * own bill: { funds, instituteAmount, hcuAmount, charged, rebateDays,
+ * grossCharged, balance, available }. `available` (funds - charges without
+ * rebates) is what the funds rule uses.
+ */
+export const fundsPosition = (entry, periodId = "") => {
+  const bills = (entry?.bills || []).filter((item) => idOf(item.period) !== idOf(periodId))
+  const charged = round2(bills.reduce((sum, item) => sum + item.bill.amount, 0))
+  const grossCharged = round2(bills.reduce((sum, item) => sum + item.bill.days * item.bill.dailyRate, 0))
+  const rebateDays = bills.reduce((sum, item) => sum + item.bill.rebateDays, 0)
+  const funds = round2(entry?.funds || 0)
+  return {
+    funds,
+    instituteAmount: round2(entry?.instituteAmount || 0),
+    hcuAmount: round2(entry?.hcuAmount || 0),
+    charged,
+    rebateDays,
+    grossCharged,
+    balance: round2(funds - charged),
+    available: round2(funds - grossCharged),
+  }
+}
 
 const OPEN_GATE = { enabled: false, check: () => ({ ok: true, required: 0, available: 0 }) }
 
@@ -35,11 +62,7 @@ export const createFundsGate = async (period, { studentUserIds = null } = {}) =>
     enabled: true,
     check: ({ studentUserId, rollNumber }, catererId) => {
       const required = round2(rate * prospectiveDays(period, rollNumber, catererId))
-      const entry = ledger?.students.get(idOf(studentUserId)) || null
-      const otherCharges = (entry?.bills || [])
-        .filter((item) => idOf(item.period) !== periodId)
-        .reduce((sum, item) => sum + item.bill.amount, 0)
-      const available = round2((entry?.funds || 0) - otherCharges)
+      const { available } = fundsPosition(ledger?.students.get(idOf(studentUserId)), periodId)
       return { ok: available >= required, required, available }
     },
   }
@@ -53,4 +76,4 @@ export const fundsMessage = ({ required, available }, { self = false } = {}) =>
     ? `Your mess funds don't cover this dining period (needs ${formatRupees(required)}, available ${formatRupees(available)}). Contact the Hostel office.`
     : `Not enough funds for this period (needs ${formatRupees(required)}, available ${formatRupees(available)})`
 
-export default { createFundsGate, fundsMessage }
+export default { createFundsGate, fundsMessage, fundsPosition }

@@ -1885,6 +1885,56 @@ describe("semester funds gate, partial stays and mid-period moves", () => {
     expect(two).toMatchObject({ days: 6, amount: 600, partial: { startDay: dayKey(utcDay(5)), endDay: null } })
   })
 
+  it("eligibility preview: rebates don't free funds for a new period; CSV breakdown", async () => {
+    // FUND02: ₹600 funds, 6 days in this period at ₹100 = ₹600. A 3-day approved
+    // rebate lowers the bill to ₹300 but must not buy days in the next period.
+    const { DiningRebate, StudentProfile } = await import("../../../src/models/index.js")
+    const profile = await StudentProfile.findOne({ userId: users.FUND02 }).lean()
+    const days = [6, 7, 8].map((offset) => dayKey(utcDay(offset)))
+    await DiningRebate.create({
+      requestGroupId: `funds-preview-${Date.now()}`,
+      studentUserId: users.FUND02,
+      studentProfileId: profile._id,
+      rollNumber: "FUND02",
+      startDate: utcDay(6),
+      endDate: utcDay(8),
+      dateKeys: days,
+      dayCount: 3,
+      type: "long-term",
+      status: "approved",
+      reason: "test",
+    })
+    const draft = {
+      billingPeriodId: semesterId,
+      startDate: dayKey(utcDay(20)),
+      endDate: dayKey(utcDay(22)),
+      dailyRate: 100,
+      requireFunds: true,
+      eligibilityMode: "custom",
+      eligibleRollNumbers: ["FUND01", "fund02", "FUND03", "NOBODY99"],
+    }
+    const res = await adminApi.post(`${BASE}/dining-periods/eligibility-preview`).send(draft)
+    expect(res.status).toBe(200)
+    const data = res.body.data
+    expect(data.fundsChecked).toBe(true)
+    expect(data.periodDays).toBe(3)
+    expect(data.csv).toMatchObject({ uploaded: 4, active: 3, notFound: ["NOBODY99"], inactive: [] })
+    const two = data.students.find((row) => row.rollNumber === "FUND02")
+    expect(two).toMatchObject({ required: 300, funds: 600, charged: 300, balance: 300, grossCharged: 600, available: 0, rebateDays: 3, hasFunds: false, eligible: false })
+    expect(data.students.find((row) => row.rollNumber === "NOBODY99")).toMatchObject({ problem: "Not in SMS", eligible: false })
+    expect(data.mode).toMatchObject({ inCategory: 3, eligible: 0, withoutFunds: 3 })
+
+    // Paying ₹300 more covers it.
+    await bulkFunds("hcu", [{ rollNumber: "FUND02", amount: 300 }])
+    const after = (await adminApi.post(`${BASE}/dining-periods/eligibility-preview`).send(draft)).body.data
+    expect(after.students.find((row) => row.rollNumber === "FUND02")).toMatchObject({ available: 300, eligible: true })
+    expect(after.mode.eligible).toBe(1)
+
+    // Funds check off: everyone active in the list is eligible.
+    const open = (await adminApi.post(`${BASE}/dining-periods/eligibility-preview`).send({ ...draft, requireFunds: false })).body.data
+    expect(open).toMatchObject({ fundsChecked: false, mode: { inCategory: 3, eligible: 3 } })
+  })
+
   it("a period with the funds check off lets anyone in", async () => {
     await adminApi.put(`${BASE}/dining-periods/${periodId}`).send(
       manualPeriodPayload({

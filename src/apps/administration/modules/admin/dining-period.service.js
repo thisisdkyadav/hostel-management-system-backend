@@ -26,6 +26,7 @@ import { tagOwner } from '../../../../services/dining/tagOwner.service.js';
 import { tagQueries } from '../../../../services/dining/tagQueries.service.js';
 import { billingQueries } from '../../../../services/dining/billingQueries.service.js';
 import { dayKeyOf, isDayKey } from '../../../../services/dining/allocationDays.js';
+import { assessDiningEligibility } from './dining-eligibility.service.js';
 
 const VALID_ELIGIBILITY_MODES = new Set(ELIGIBILITY_MODES);
 
@@ -338,9 +339,12 @@ const serializePeriod = (period, eligibleCounts = {}, tags = [], semesterById = 
       startDay: entry.startDay || null,
       endDay: entry.endDay || null,
     })),
-    eligibleStudentCount: period.eligibilityMode === ELIGIBILITY_MODE_CUSTOM
-      ? eligibleRollNumbers.length
-      : Number(eligibleCounts[period.eligibilityMode] || 0),
+    // With the funds rule the count saved with the period (funded students) applies.
+    eligibleStudentCount: period.requireFunds && period.eligibleStudentCount != null
+      ? Number(period.eligibleStudentCount)
+      : period.eligibilityMode === ELIGIBILITY_MODE_CUSTOM
+        ? eligibleRollNumbers.length
+        : Number(eligibleCounts[period.eligibilityMode] || 0),
     isArchived: Boolean(period.isArchived),
     status: getPeriodStatus(period),
     allocationStatus: getAllocationStatus(period),
@@ -664,12 +668,22 @@ class DiningPeriodService {
       eligibleStudentCount = resolvedRollNumbers.length;
     }
 
+    // With the funds rule on, only students whose funds cover the period count.
+    if (requireFunds && dailyRate > 0 && billingPeriodId) {
+      const assessed = await assessDiningEligibility({
+        _id: existingPeriod?._id || null,
+        billingPeriodId, startDate, endDate, dailyRate, requireFunds, studentDateRanges,
+        eligibilityMode, eligibleRollNumbers: resolvedRollNumbers,
+      });
+      eligibleStudentCount = assessed.mode.eligible;
+    }
+
     // Only meaningful for self-registration: students race for seats, so total
-    // capacity must exceed demand. With manual assignment the admin controls the
+    // capacity must cover demand. With manual assignment the admin controls the
     // fit directly (and can force-override), so the constraint is lifted.
     const totalCapacity = catererCapacities.reduce((sum, entry) => sum + entry.maxStudentCount, 0);
-    if (registrationEnabled && totalCapacity <= eligibleStudentCount) {
-      return { error: 'Total caterer capacity must be greater than the eligible student count' };
+    if (registrationEnabled && totalCapacity < eligibleStudentCount) {
+      return { error: `Caterer seats (${totalCapacity}) must cover the ${eligibleStudentCount} eligible students` };
     }
 
     const overlapError = await findPeriodOverlapError({

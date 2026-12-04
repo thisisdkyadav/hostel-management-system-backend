@@ -44,6 +44,7 @@ import {
   getDiningBillingPeriods,
   getDiningBillingAccountHistory,
   getDiningSemesterOptions,
+  previewDiningPeriodEligibility,
   getDiningSheetData,
   updateDiningBillingPeriod,
   updateDiningBillingPeriodArchiveStatus,
@@ -192,6 +193,7 @@ router.post('/caterers', diningStaff, requireRouteAccess('route.admin.caterers')
 router.put('/caterers/:id', diningStaff, requireRouteAccess('route.admin.caterers'), updateCaterer);
 router.put('/caterers/:id/archive', diningStaff, requireRouteAccess('route.admin.caterers'), updateCatererArchiveStatus);
 router.get('/dining-periods/semesters', diningStaff, requireRouteAccess('route.admin.diningPeriods'), getDiningSemesterOptions);
+router.post('/dining-periods/eligibility-preview', diningStaff, requireRouteAccess('route.admin.diningPeriods'), previewDiningPeriodEligibility);
 router.get('/dining-periods', diningStaff, requireRouteAccess('route.admin.diningPeriods'), getDiningPeriods);
 router.post('/dining-periods', diningStaff, requireRouteAccess('route.admin.diningPeriods'), createDiningPeriod);
 router.put('/dining-periods/:id', diningStaff, requireRouteAccess('route.admin.diningPeriods'), updateDiningPeriod);

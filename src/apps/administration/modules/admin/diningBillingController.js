@@ -16,6 +16,7 @@ import {
 } from './dining-billing.service.js';
 import { getBillingCycle, getBillingCycles } from './dining-billing-cycles.service.js';
 import { getDiningSheet } from './dining-sheet.service.js';
+import { previewDiningEligibility } from './dining-eligibility.service.js';
 
 const respond = (res, result) => {
   if (!result.success) {
@@ -84,4 +85,8 @@ export const getDiningBillingCycles = asyncHandler(async (req, res) => {
 export const getDiningBillingCycle = asyncHandler(async (req, res) => {
   const result = await getBillingCycle(req.params.id);
   respond(res, result);
+});
+
+export const previewDiningPeriodEligibility = asyncHandler(async (req, res) => {
+  respond(res, await previewDiningEligibility(req.body || {}));
 });

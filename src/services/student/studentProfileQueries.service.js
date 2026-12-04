@@ -46,6 +46,21 @@ export const studentProfileQueries = {
       .lean()
   },
 
+  /**
+   * Profiles a dining period's eligibility preview looks at: every Active
+   * student plus any listed roll numbers (to report inactive ones), with
+   * name, email and current hostel, LEAN.
+   */
+  async findDiningEligibilityProfiles(rollNumbers = []) {
+    const filter = rollNumbers.length ? { $or: [{ status: "Active" }, { rollNumber: { $in: rollNumbers } }] } : { status: "Active" }
+    return StudentProfile.find(filter)
+      .select("userId rollNumber status isDayScholar currentRoomAllocation")
+      .populate("userId", "name email")
+      .populate({ path: "currentRoomAllocation", select: "hostelId", populate: { path: "hostelId", select: "name" } })
+      .sort({ rollNumber: 1 })
+      .lean()
+  },
+
   /** Batch identity + current hostel/room enrichment for caterer rosters. */
   async findDiningStudentDetailsByUserIds(userIds) {
     return StudentProfile.find({ userId: { $in: userIds } })
