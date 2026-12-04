@@ -5,6 +5,7 @@
  * (see emailService.sendGroupEmail).
  */
 
+import { assessDiningEligibility } from './dining-eligibility.service.js';
 import { eligibleProfileFilter } from '../../../../services/dining/diningEligibility.js';
 import { env } from '../../../../config/env.config.js';
 import { emailService } from '../../../../services/email/email.service.js';
@@ -15,7 +16,13 @@ import { studentProfileQueries } from '../../../../services/student/studentProfi
 const formatDate = (value) => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
 const formatDateTime = (value) => new Date(value).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
-const getRecipientEmails = async (period) => {
+// Periods that require funds email only students whose funds cover the
+// period (the same list as the eligibility preview); others never hear of it.
+export const getRecipientEmails = async (period) => {
+  if (period.requireFunds && Number(period.dailyRate || 0) > 0 && period.billingPeriodId) {
+    const { fundsChecked, students } = await assessDiningEligibility(period.toObject ? period.toObject() : period);
+    if (fundsChecked) return students.filter((row) => row.eligible && row.email).map((row) => row.email);
+  }
   const query = eligibleProfileFilter(period);
   if (!query) return [];
   const profiles = await studentProfileQueries.findByQueryWithUserRole(query);

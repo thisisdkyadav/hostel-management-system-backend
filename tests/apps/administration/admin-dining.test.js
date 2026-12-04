@@ -1764,6 +1764,7 @@ describe("semester funds gate, partial stays and mid-period moves", () => {
   let catA
   let catB
   const users = {}
+  const students = {}
 
   beforeAll(async () => {
     await archiveLiveDiningPeriods()
@@ -1771,6 +1772,7 @@ describe("semester funds gate, partial stays and mid-period moves", () => {
       const student = await seed.student()
       await createStudentProfile({ userId: student._id, rollNumber: roll })
       users[roll] = String(student._id)
+      students[roll] = student
     }
     catA = await createCaterer({ name: "Funds A Mess" })
     catB = await createCaterer({ name: "Funds B Mess" })
@@ -1865,6 +1867,35 @@ describe("semester funds gate, partial stays and mid-period moves", () => {
     expect(history.status).toBe(200)
     const hcu = history.body.data.adjustments.find((entry) => entry.reference === "UTR123")
     expect(hcu).toMatchObject({ fund: "hcu", amount: 400 })
+  })
+
+  it("hides the allocation from students without funds; the email skips them", async () => {
+    const { DiningPeriod } = await import("../../../src/models/index.js")
+    const hour = 3600 * 1000
+    await DiningPeriod.updateOne({ _id: periodId }, {
+      $set: { registrationEnabled: true, allocationStartAt: new Date(Date.now() - hour), allocationEndAt: new Date(Date.now() + hour) },
+    })
+    try {
+      // FUND03 has no funds: no window, no choice.
+      const broke = (await (await as(students.FUND03)).get("/api/v1/students/dining/portal")).body.data
+      expect(broke.activeAllocationPeriod).toBeNull()
+      expect(broke.canSelect).toBe(false)
+      // FUND01 is allocated: still sees the period.
+      const placed = (await (await as(students.FUND01)).get("/api/v1/students/dining/portal")).body.data
+      expect(placed.activeAllocationPeriod?.id || placed.activeAllocationPeriod?._id).toBeTruthy()
+
+      // Window not open yet ("starts tomorrow"): hidden too.
+      await DiningPeriod.updateOne({ _id: periodId }, { $set: { allocationStartAt: new Date(Date.now() + hour), allocationEndAt: new Date(Date.now() + 2 * hour) } })
+      const later = (await (await as(students.FUND03)).get("/api/v1/students/dining/portal")).body.data
+      expect(later.upcomingAllocationPeriod).toBeNull()
+
+      const { getRecipientEmails } = await import("../../../src/apps/administration/modules/admin/dining-period-notification.service.js")
+      const emails = await getRecipientEmails(await DiningPeriod.findById(periodId).lean())
+      expect(emails).toContain(students.FUND01.email)
+      expect(emails).not.toContain(students.FUND03.email)
+    } finally {
+      await DiningPeriod.updateOne({ _id: periodId }, { $set: { registrationEnabled: false }, $unset: { allocationStartAt: 1, allocationEndAt: 1 } })
+    }
   })
 
   it("a mid-period move bills each caterer for its own days", async () => {

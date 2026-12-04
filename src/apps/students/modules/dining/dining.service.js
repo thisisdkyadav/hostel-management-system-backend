@@ -144,13 +144,25 @@ const getStudentVisiblePeriod = async (profile, session = null) => {
   );
 };
 
+// A period that requires funds is hidden from a student whose funds don't
+// cover it on any of its caterers (and who isn't already allocated there):
+// they never see the window, the countdown or the caterer list.
+const coveredByFunds = async (period, profile, userId, allocated) => {
+  if (!period || allocated || !period.requireFunds) return true;
+  const gate = await createFundsGate(period, { studentUserIds: [userId] });
+  if (!gate.enabled) return true;
+  const catererIds = (period.catererIds || []).map((caterer) => caterer?._id || caterer);
+  const student = { studentUserId: userId, rollNumber: profile.rollNumber };
+  return (catererIds.length ? catererIds : [null]).some((catererId) => gate.check(student, catererId).ok);
+};
+
 export const getStudentDiningPortalState = async (userId) => {
   const profile = await getStudentProfileForUser(userId);
   if (!profile) return notFound('Student profile');
 
   const now = new Date();
   const eligiblePeriodFilter = getEligibilityFilterForProfile(profile);
-  const [currentPeriod, activeAllocationPeriod, upcomingAllocationPeriod, futurePeriods] = await Promise.all([
+  let [currentPeriod, activeAllocationPeriod, upcomingAllocationPeriod, futurePeriods] = await Promise.all([
     diningQueries.findOnePeriod(
       {
         ...eligiblePeriodFilter,
@@ -210,6 +222,13 @@ export const getStudentDiningPortalState = async (userId) => {
     ? await allocationQueries.findUserAllocationsByPeriods(userId, uniquePeriodIds)
     : [];
   const allocationByPeriod = mapAllocationsByPeriod(allocations);
+  const isAllocated = (period) => Boolean(period && allocationByPeriod.has(String(period._id)));
+  const [activeCovered, upcomingCovered] = await Promise.all([
+    coveredByFunds(activeAllocationPeriod, profile, userId, isAllocated(activeAllocationPeriod)),
+    coveredByFunds(upcomingAllocationPeriod, profile, userId, isAllocated(upcomingAllocationPeriod)),
+  ]);
+  if (!activeCovered) activeAllocationPeriod = null;
+  if (!upcomingCovered) upcomingAllocationPeriod = null;
   const activeAllocation = activeAllocationPeriod
     ? allocationByPeriod.get(String(activeAllocationPeriod._id))
     : null;
